@@ -153,7 +153,11 @@ def _remove_storage_best_effort(storage_path: Path) -> None:
 def _trusted_stage(raw_url: str) -> str | None:
     if raw_url == CHAT_ORIGIN:
         return "chat.line.biz"
+    if not isinstance(raw_url, str):
+        return None
     try:
+        if any(ord(char) <= 0x20 or ord(char) == 0x7f for char in raw_url):
+            return None
         parsed = urlsplit(raw_url)
         hostname = (parsed.hostname or "").lower()
         if (
@@ -161,7 +165,11 @@ def _trusted_stage(raw_url: str) -> str | None:
             or parsed.port is not None
             or parsed.username
             or parsed.password
-            or parsed.fragment
+            or ("#" in raw_url and not (
+                hostname == ACCESS_HOST
+                and parsed.path == "/oauth2/v2.1/login"
+                and parsed.fragment == "/"
+            ))
             or parsed.netloc.lower() != hostname
         ):
             return None

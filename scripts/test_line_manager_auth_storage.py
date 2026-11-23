@@ -244,6 +244,65 @@ class AuthStorageTests(unittest.TestCase):
         self.assertEqual(len(page.snapshots), 6)
         self.assertEqual(page.poll_ticks, 1)
 
+    def test_oauth_login_hash_route_uses_exactly_two_clicks(self):
+        page = FakePage("https://account.line.biz/login", [
+            "https://access.line.me/oauth2/v2.1/login#/", auth.CHAT_ORIGIN,
+        ])
+        self.assertEqual(auth.advance_authenticated_profile(page), 2)
+        self.assertEqual(page.clicks, 2)
+
+    def test_oauth_login_hash_route_still_blocks_visible_challenge(self):
+        page = FakePage("https://account.line.biz/login", [
+            "https://access.line.me/oauth2/v2.1/login#/", auth.CHAT_ORIGIN,
+        ])
+        original_wait = page.wait_for_url
+        def wait_and_reveal(predicate, **kwargs):
+            original_wait(predicate, **kwargs)
+            page.visible_selectors['input:not([type="hidden"])'] = [True]
+        page.wait_for_url = wait_and_reveal
+        with self.assertRaisesRegex(auth.AuthStorageError, "interactive_login_required"):
+            auth.advance_authenticated_profile(page)
+        self.assertEqual(page.clicks, 1)
+
+    def test_only_exact_oauth_login_hash_route_is_trusted(self):
+        self.assertEqual(auth._trusted_stage("https://access.line.me/oauth2/v2.1/login#/"), auth.ACCESS_HOST)
+        for case, url in enumerate((
+            "https://access.line.me/oauth2/v2.1/login#",
+            "https://access.line.me/oauth2/v2.1/login#//",
+            "https://access.line.me/oauth2/v2.1/login#/%2F",
+            "https://access.line.me/oauth2/v2.1/login#%2F",
+            "https://access.line.me/oauth2/v2.1/login#/token=secret",
+            "https://access.line.me/oauth2/v2.1/login#access_token=secret",
+            "https://access.line.me/oauth2/v2.1/login#/?access_token=secret",
+            "https://access.line.me/oauth2/v2.1/login#/#/",
+            "https://access.line.me/oauth2/v2.1/authorize#/",
+            "https://access.line.me/oauth2/v2.1/ssoLogin#/",
+            "https://account.line.biz/login#/",
+            "https://chat.line.biz/#/",
+            "https://access.line.me.evil.example/oauth2/v2.1/login#/",
+            "http://access.line.me/oauth2/v2.1/login#/",
+            "https://access.line.me:443/oauth2/v2.1/login#/",
+            "https://access.line.me:/oauth2/v2.1/login#/",
+            "https://user@access.line.me/oauth2/v2.1/login#/",
+            "https://user:password@access.line.me/oauth2/v2.1/login#/",
+            "https://access.line.me:invalid/oauth2/v2.1/login#/",
+            "https://[access.line.me/oauth2/v2.1/login#/",
+            " https://access.line.me/oauth2/v2.1/login#/",
+            "https://access.line.me/oauth2/v2.1/login#\n/",
+        )):
+            with self.subTest(case=case):
+                self.assertIsNone(auth._trusted_stage(url))
+        self.assertIsNone(auth._trusted_stage(None))
+
+    def test_malicious_oauth_fragment_stops_after_first_click(self):
+        page = FakePage("https://account.line.biz/login", [
+            "https://access.line.me/oauth2/v2.1/login#/access_token=secret",
+            auth.CHAT_ORIGIN,
+        ])
+        with self.assertRaisesRegex(auth.AuthStorageError, "untrusted_login_stage"):
+            auth.advance_authenticated_profile(page)
+        self.assertEqual(page.clicks, 1)
+
     def test_sso_transition_never_allows_a_third_click(self):
         page = FakePage("https://account.line.biz/login", [
             "https://access.line.me/oauth2/v2.1/login",
