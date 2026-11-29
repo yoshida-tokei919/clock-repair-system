@@ -8,8 +8,9 @@ import type { PricingTaxMode } from "@/lib/pricing-tax";
 import { isTerminalApprovalRepairStatus, matchesApprovedOptionSelection } from "@/lib/customer-approval-recovery";
 import { createApprovalSubmitLatch } from "@/lib/customer-approval-submit-latch";
 import { CustomerReturnAddress, type ReturnAddress } from "./CustomerReturnAddress";
+import { groupCustomerEstimateLines, type CustomerGroupLine } from "@/lib/customer-estimate-groups";
 
-type Line = { id: number; itemNameSnapshot: string; displayNameSnapshot: string | null; lineType?: string | null; quantity: number; quantityUnit?: string | null; unitPrice: number };
+type Line = CustomerGroupLine & { quantityUnit?: string | null };
 type Choice = { id: number; kind: string; name: string; notes: string | null; recommended: boolean; lines: Line[] };
 
 export function CustomerEstimateOptions(props: {
@@ -44,6 +45,12 @@ export function CustomerEstimateOptions(props: {
   const money = (value: number) => `¥${value.toLocaleString("ja-JP")}`;
   const lineLabel = (line: Line) => customerOptionLineLabel(line.displayNameSnapshot || line.itemNameSnapshot, line.lineType);
   const planName = (choice: Choice) => customerPlanName(choice.name, plans.indexOf(choice));
+  const groupedView = props.customerType === "individual" && plans.length > 1;
+  const summaryRows = (lines: Line[]) => groupCustomerEstimateLines(lines).map((group, index) =>
+    <div key={`${index}-${group.lines[0].id}`} className="flex flex-wrap justify-between gap-x-3 text-sm">
+      <span>{group.label ?? `${lineLabel(group.lines[0])}${customerOptionLineQuantity(group.lines[0].quantity, group.lines[0].quantityUnit)}`}</span>
+      <span>{money(group.amount)}</span>
+    </div>);
   const canReview = props.available && !props.approved && !resolved && !uncertain && (!plans.length || !!plan) &&
     (props.commonLines.length > 0 || Boolean(plan?.lines.length) || selectedAddOns.some(choice => choice.lines.length > 0)) &&
     (props.customerType === "individual" || !!approverName.trim());
@@ -101,17 +108,27 @@ export function CustomerEstimateOptions(props: {
     <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-bold">{props.title || "見積プラン・追加作業"}</h2>{props.pdfHref && <a className="text-sm font-bold text-blue-700 underline" href={props.pdfHref}>見積PDFを見る</a>}</div>
     {props.notes && <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{props.notes}</p>}
     {!props.available && !props.approved && <p className="mt-3 rounded bg-amber-50 p-3 text-sm text-amber-900">{props.unavailableMessage || "発行済みPDFと現在の見積内容を確認できません。工房へ再発行を依頼してください。"}</p>}
-    <p className="mt-3 text-xs text-slate-600">明細の金額は{props.mode === "INCLUSIVE" ? "税込" : "税抜"}です。各案の合計は税込で表示しています。</p>
+    <p className="mt-3 text-xs text-slate-600">{groupedView ? "明細とグループ" : "明細"}の金額は{props.mode === "INCLUSIVE" ? "税込" : "税抜"}です。各案の合計は税込で表示しています。</p>
+    {groupedView && props.commonLines.length > 0 && <section className="mt-4 rounded-lg border border-slate-200 p-3" aria-label="全プラン共通の内容">
+      <h3 className="font-bold">全プラン共通</h3>
+      <div className="mt-2 space-y-1">{summaryRows(props.commonLines)}</div>
+    </section>}
     {plans.length > 0 && <fieldset className="mt-4 space-y-2" disabled={!props.available || props.approved || submitting || uncertain || resolved}>
       <legend className="mb-2 font-bold">プラン（1つ選択）</legend>
       {plans.map(choice => <label key={choice.id} className="block cursor-pointer rounded-lg border border-slate-200 p-3">
         <span className="flex items-center gap-2"><input type="radio" name={`plan-${props.repairId}`} checked={planId === choice.id} onChange={() => { setPlanId(choice.id); setConfirming(false); }} />
           <span className="font-bold">{planName(choice)}</span>{choice.recommended && <span className="text-xs text-blue-700">おすすめ</span>}</span>
         {choice.notes && <span className="ml-6 block text-sm text-slate-600">{choice.notes}</span>}
-        {[...props.commonLines, ...choice.lines].map((line, index) => <span key={`${index}-${line.id}`} className="ml-6 flex flex-wrap justify-between gap-x-3 text-sm"><span>{lineLabel(line)}{customerOptionLineQuantity(line.quantity, line.quantityUnit)}</span><span>{money(line.unitPrice * line.quantity)}</span></span>)}
+        {groupedView ? <div className="ml-6 mt-2 space-y-1">{choice.lines.length ? summaryRows(choice.lines) : <span className="text-sm text-slate-600">共通内容のみ</span>}</div>
+          : [...props.commonLines, ...choice.lines].map((line, index) => <span key={`${index}-${line.id}`} className="ml-6 flex flex-wrap justify-between gap-x-3 text-sm"><span>{lineLabel(line)}{customerOptionLineQuantity(line.quantity, line.quantityUnit)}</span><span>{money(line.unitPrice * line.quantity)}</span></span>)}
         <span className="ml-6 mt-2 flex flex-wrap justify-between gap-x-2 border-t border-slate-200 pt-2 font-bold"><span>この案の税込合計</span><span>{money(selectedOptionTotal(props.commonLines, choice, [], props.mode).grossAmount)}</span></span>
       </label>)}
     </fieldset>}
+    {groupedView && plan && <details className="mt-4 rounded-lg border border-slate-200 p-3 text-sm">
+      <summary className="cursor-pointer font-bold">選択したプランの明細をすべて見る</summary>
+      <div className="mt-2 space-y-1">{[...props.commonLines, ...plan.lines].map((line, index) =>
+        <div key={`${index}-${line.id}`} className="flex justify-between gap-3"><span>{lineLabel(line)}{customerOptionLineQuantity(line.quantity, line.quantityUnit)}</span><span>{money(line.unitPrice * line.quantity)}</span></div>)}</div>
+    </details>}
     {addOns.length > 0 && <fieldset className="mt-4 space-y-2" disabled={!props.available || props.approved || submitting || uncertain || resolved}>
       <legend className="mb-2 font-bold">追加作業（複数選択可）</legend>
       {addOns.map(choice => <label key={choice.id} className="block cursor-pointer rounded-lg border border-slate-200 p-3">
