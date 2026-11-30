@@ -601,7 +601,6 @@ function getServerStateSyncKey(initialData: any): string {
 
 export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'main', initialConversation = 'line', focusMessageId, detailPanels }: Props) {
     const router = useRouter();
-    useAutoRefreshOnReturn({ refreshOnFocus: false, refreshOnVisibility: false });
     const [isSaving, setIsSaving] = useState(false);
     const [returnDialogOpen, setReturnDialogOpen] = useState(false);
     const [reopenDialogOpen, setReopenDialogOpen] = useState(false);
@@ -612,6 +611,13 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
     const [returnError, setReturnError] = useState("");
     const [isCreatingPublicCase, setIsCreatingPublicCase] = useState(false);
     const [isEditingEnabled, setIsEditingEnabled] = useState(mode !== 'view');
+    useAutoRefreshOnReturn({
+        refreshOnMount: false,
+        refreshOnFocus: false,
+        minimumHiddenMs: 30_000,
+        restoredPageShowOnly: true,
+        suspend: isEditingEnabled,
+    });
     const isReadOnly = mode === 'view' && !isEditingEnabled;
     const approvalDraftBaselineRef = useRef<string | null>(null);
 
@@ -1120,41 +1126,6 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
                 : [...prev, next];
         });
     }, []);
-
-    const fetchRepairOrders = useCallback(async () => {
-        if (!initialData?.id) return;
-        const res = await fetch(`/api/orders?repairId=${initialData.id}`);
-        if (!res.ok) return;
-        const data = await res.json();
-        setOrderList((Array.isArray(data) ? data : []).map((order: any) => ({
-            id: order.id,
-            partId: order.partsMasterId,
-            quantity: order.quantity,
-            status: order.status,
-        })).filter((order: OrderListItem) => Boolean(order.partId)));
-    }, [initialData?.id]);
-
-    useEffect(() => {
-        fetchRepairOrders();
-    }, [fetchRepairOrders]);
-
-    useEffect(() => {
-        if (!initialData?.id) return;
-
-        const handleFocus = () => { void fetchRepairOrders(); };
-        const handleVisibility = () => {
-            if (document.visibilityState === 'visible') {
-                void fetchRepairOrders();
-            }
-        };
-
-        window.addEventListener('focus', handleFocus);
-        document.addEventListener('visibilitychange', handleVisibility);
-        return () => {
-            window.removeEventListener('focus', handleFocus);
-            document.removeEventListener('visibilitychange', handleVisibility);
-        };
-    }, [fetchRepairOrders, initialData?.id]);
 
     const ensureOrderRequest = useCallback(async (item: LineItem, showToast = false, repairId = initialData?.id, items = lineItems) => {
         if (!item.partsMasterId) return false;

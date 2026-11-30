@@ -56,7 +56,12 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
     const [issueType, setIssueType] = useState<"delivery" | "estimate" | "warranty" | null>(null);
     const [invoiceIssueDate, setInvoiceIssueDate] = useState("");
     const [invoiceDateEdited, setInvoiceDateEdited] = useState(false);
-    useAutoRefreshOnReturn();
+    useAutoRefreshOnReturn({
+        refreshOnMount: false,
+        refreshOnFocus: false,
+        minimumHiddenMs: 30_000,
+        restoredPageShowOnly: true,
+    });
 
     const toggleSelectAll = (checked: boolean | "indeterminate") => {
         if (tagLocked.current) return;
