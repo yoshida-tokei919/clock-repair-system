@@ -116,13 +116,15 @@ test("archived PDF guard matches exact old document ID, including B2B group hist
 
 test("both public approval paths reject only an archived current document with HTTP 409", () => {
   const regular = readFileSync("src/app/api/customer/repairs/[id]/approve/route.ts", "utf8");
-  const options = readFileSync("src/app/api/customer/repairs/[id]/estimate-options/route.ts", "utf8");
+  const options = readFileSync("src/lib/issued-option-approval.ts", "utf8");
+  const optionRoute = readFileSync("src/app/api/customer/repairs/[id]/estimate-options/route.ts", "utf8");
   assert.match(regular, /repair\.estimateDocumentId && await isEstimateDocumentArchived\(tx, repair\.estimateDocumentId\)/);
   assert.match(regular, /ReopenApprovalError\("再開前の見積書は履歴です。新しい見積書を確認してください。"\)/);
   assert.match(regular, /error instanceof ReopenApprovalError[^\n]*status: 409/);
   assert.match(options, /repair\.estimateDocumentId !== documentId[\s\S]*?isEstimateDocumentArchived\(tx, documentId\)/);
   assert.match(options, /OptionApprovalConflict\("再開前の見積書は履歴です。新しい見積書を確認してください。"\)/);
   assert.match(options, /class OptionApprovalConflict extends Error \{\s*status = 409/);
+  assert.match(optionRoute, /error instanceof ReopenApprovalError \|\| error instanceof OptionApprovalConflict/);
 });
 
 test("reopen rejects repeat clicks, delivered watches, money, stock, orders, outbox and drifted lines", async () => {

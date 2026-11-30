@@ -62,6 +62,7 @@ import { useAutoRefreshOnReturn } from "@/hooks/use-auto-refresh-on-return";
 import { toast } from "@/components/ui/use-toast";
 import { RepairLineConversation } from "./RepairLineConversation";
 import { RepairComments } from "./RepairComments";
+import { AdminOptionApproval } from "./AdminOptionApproval";
 import {
     photoSharingFallbacks,
     newPhotoSharing,
@@ -2734,6 +2735,7 @@ ${shopName}
 
             {/* --- STATUS BAR --- */}
             <div className="bg-white border-b border-zinc-200 px-4 py-3 shadow-sm w-full">
+                {!isReadOnly && initialData?.id && approvalStatus === "pending" && <AdminOptionApproval repairId={initialData.id} />}
                 {mode !== 'create' && (
                     <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
                         <span className="font-semibold">見積承認: {approvalStatus === 'approved' ? '承認済み' : '未承認'}</span>

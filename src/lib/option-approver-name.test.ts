@@ -26,6 +26,6 @@ test("individual option UI has no name input or submitted approver name", () => 
   assert.match(component, /customerType === "business" && <label[^\n]*<input/);
   assert.match(component, /customerType === "business" \? \{ approverName: approverName\.trim\(\) \} : \{\}/);
   assert.match(component, /customerType === "business" && <p>承認者:/);
-  const route = readFileSync("src/app/api/customer/repairs/[id]/estimate-options/route.ts", "utf8");
-  assert.match(route, /optionApproverName\(repair\.customer\.type, document\.customer\.name, body\.approverName\)/);
+  const service = readFileSync("src/lib/issued-option-approval.ts", "utf8");
+  assert.match(service, /optionApproverName\(repair\.customer\.type, document\.customer\.name, body\.approverName\)/);
 });
