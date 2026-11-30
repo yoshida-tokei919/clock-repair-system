@@ -473,12 +473,17 @@ const AdvancedCombobox: React.FC<{
                     onFocus={() => setIsOpen(true)}
                     onKeyDown={(event) => {
                         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                        if (event.key === "Tab") return;
                         if (event.key === "Escape" && isOpen) {
                             event.preventDefault();
                             closeDropdown();
-                        } else if (event.key === "Tab" && !event.shiftKey && isOpen && search && activeIndex < filtered.length - 1) {
+                        } else if (event.key === "ArrowDown" && filtered.length > 0) {
                             event.preventDefault();
-                            setActiveIndex(activeIndex + 1);
+                            setIsOpen(true);
+                            setActiveIndex(Math.min(activeIndex + 1, filtered.length - 1));
+                        } else if (event.key === "ArrowUp" && isOpen && filtered.length > 0) {
+                            event.preventDefault();
+                            setActiveIndex(Math.max(activeIndex - 1, 0));
                         } else if (event.key === "Enter" && isOpen && activeIndex >= 0) {
                             event.preventDefault();
                             optionRefs.current[activeIndex]?.click();
