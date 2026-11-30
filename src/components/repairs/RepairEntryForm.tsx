@@ -399,8 +399,10 @@ const AdvancedCombobox: React.FC<{
 }> = ({ value, onChange, onSearchChange, onSelectOption, onUpsert, placeholder, options, disabled, requireSelection = false, className }) => {
     const [isOpen, setIsOpen] = useState(false);
     const [search, setSearch] = useState("");
+    const [activeIndex, setActiveIndex] = useState(-1);
     const inputRef = useRef<HTMLInputElement>(null);
     const wrapperRef = useRef<HTMLDivElement>(null);
+    const optionRefs = useRef<(HTMLDivElement | null)[]>([]);
 
     // Filter options client-side for speed
     const filtered = useMemo(() => {
@@ -416,20 +418,33 @@ const AdvancedCombobox: React.FC<{
 
     const displayValue = isOpen ? search : value;
 
+    const closeDropdown = useCallback(() => {
+        setIsOpen(false);
+        setActiveIndex(-1);
+    }, []);
+
+    useEffect(() => { setActiveIndex(-1); }, [options]);
+    useEffect(() => {
+        if (isOpen && activeIndex >= 0) optionRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
+    }, [activeIndex, isOpen]);
+
     // Handle outside click
     useEffect(() => {
         const handleClickOutside = (e: MouseEvent) => {
-            if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) setIsOpen(false);
+            if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) closeDropdown();
         };
         document.addEventListener("mousedown", handleClickOutside);
         return () => document.removeEventListener("mousedown", handleClickOutside);
-    }, []);
+    }, [closeDropdown]);
 
     // Sync input when closing
     useEffect(() => { if (!isOpen) setSearch(""); }, [isOpen]);
 
     return (
-        <div className={cn("relative w-full", className)} ref={wrapperRef}>
+        <div className={cn("relative w-full", className)} ref={wrapperRef}
+            onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) closeDropdown();
+            }}>
             <div
                 className={cn(
                     "flex h-8 w-full items-center justify-between rounded-sm border border-zinc-300 bg-white px-2 py-1 text-xs cursor-text focus-within:ring-1 focus-within:ring-blue-500 font-medium transition-all shadow-sm",
@@ -450,11 +465,25 @@ const AdvancedCombobox: React.FC<{
                     onChange={(e) => {
                         const val = e.target.value;
                         setSearch(val);
+                        setActiveIndex(-1);
                         if (!requireSelection) onChange(val);
                         if (!isOpen) setIsOpen(true);
                         if (onSearchChange) onSearchChange(val);
                     }}
                     onFocus={() => setIsOpen(true)}
+                    onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                        if (event.key === "Escape" && isOpen) {
+                            event.preventDefault();
+                            closeDropdown();
+                        } else if (event.key === "Tab" && !event.shiftKey && isOpen && search && activeIndex < filtered.length - 1) {
+                            event.preventDefault();
+                            setActiveIndex(activeIndex + 1);
+                        } else if (event.key === "Enter" && isOpen && activeIndex >= 0) {
+                            event.preventDefault();
+                            optionRefs.current[activeIndex]?.click();
+                        }
+                    }}
                     disabled={disabled}
                 />
                 <ChevronDown className="h-3 w-3 opacity-50 cursor-pointer text-zinc-600" />
@@ -466,10 +495,10 @@ const AdvancedCombobox: React.FC<{
                 )}>
                     <div className="overflow-y-auto p-1 max-h-80">
                         {onUpsert && search && !options.some(o => o.value === search) && (
-                            <div className="p-1.5 px-2 text-xs text-blue-600 font-bold hover:bg-blue-50 cursor-pointer rounded-sm mb-1 flex items-center" onClick={() => {
+                            <div className="p-1.5 px-2 text-xs text-blue-600 font-bold hover:bg-blue-50 cursor-pointer rounded-sm mb-1 flex items-center" onMouseDown={(event) => event.preventDefault()} onClick={() => {
                                 onUpsert(search);
                                 onChange(search);
-                                setIsOpen(false);
+                                closeDropdown();
                             }}>
                                 <Plus className="w-3 h-3 mr-1" />新規登録: "{search}"
                             </div>
@@ -480,15 +509,17 @@ const AdvancedCombobox: React.FC<{
                         {filtered.map((opt, i) => (
                             <div
                                 key={`${opt.partsMasterId ?? opt.partId ?? "opt"}-${opt.value}-${i}`}
+                                ref={(node) => { optionRefs.current[i] = node; }}
                                 className={cn(
                                     "min-h-[64px] px-2.5 py-2 text-xs leading-snug hover:bg-blue-50 hover:text-blue-700 cursor-pointer rounded-sm transition-colors",
-                                    value === opt.value ? "bg-blue-100 text-blue-800 font-bold" : "text-zinc-700"
+                                    activeIndex === i ? "bg-blue-100 text-blue-800 font-bold ring-1 ring-blue-400" : value === opt.value ? "bg-blue-100 text-blue-800 font-bold" : "text-zinc-700"
                                 )}
+                                onMouseDown={(event) => event.preventDefault()}
                                 onClick={() => {
                                     onChange(opt.value);
                                     onSelectOption?.(opt);
                                     setSearch(""); // Reset search on select
-                                    setIsOpen(false);
+                                    closeDropdown();
                                 }}
                             >
                                 <div className="flex w-full items-start gap-2">
