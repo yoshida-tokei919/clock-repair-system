@@ -4,6 +4,7 @@ import { Page, Text, View, Document, StyleSheet, Font } from '@react-pdf/rendere
 import { formatPartDisplay } from '@/lib/formatPartDisplay';
 import { formatWatchInformation } from '@/lib/timepiece-type';
 import type { TimepieceType } from '@prisma/client';
+import { formatDocumentHonorific } from './document-honorific';
 
 Font.register({
     family: 'Noto Sans JP',
@@ -61,7 +62,6 @@ export interface DeliveryDocumentProps {
 
 export function DeliveryDocument({ data }: DeliveryDocumentProps) {
     const isB2C = data.customer.type === 'individual';
-    const recipientName = data.customer.name.trim().replace(/(?:\s*(?:御中|様))+$/, '').trim();
     // Calc Totals
     const inclusive = data.pricingTaxMode === "INCLUSIVE";
     const subTotal = data.subtotalAmount ?? data.jobs.reduce((sum, job) => sum + job.items.reduce((s, i) => s + i.price * (i.quantity ?? 1), 0), 0);
@@ -85,7 +85,7 @@ export function DeliveryDocument({ data }: DeliveryDocumentProps) {
                 {/* INFO */}
                 <View style={styles.infoArea}>
                     <View style={{ width: '55%' }}>
-                        <Text style={styles.recipient}>{recipientName} {isB2C ? '様' : '御中'}</Text>
+                        <Text style={styles.recipient}>{formatDocumentHonorific(data.customer.name, isB2C ? '様' : '御中')}</Text>
                         <Text style={{ fontSize: 9, color: '#555', marginTop: 4 }}>{data.customer.address || ""}</Text>
                         <Text style={{ fontSize: 9, marginTop: 10 }}>下記の通り納品申し上げます。</Text>
                     </View>
@@ -118,7 +118,7 @@ export function DeliveryDocument({ data }: DeliveryDocumentProps) {
                                     <Text style={[styles.colNo, { width: '5%' }]}>{idx + 1}</Text>
                                     <Text style={[styles.colInquiry, { width: '10%' }]}>{job.inquiryNumber}</Text>
                                     <Text style={[styles.colInquiry, { width: '10%', fontSize: 8 }]}>{job.partnerRef || '-'}</Text>
-                                    <Text style={[styles.colEndUser, { width: '15%' }]}>{job.endUserName || '-'}</Text>
+                                    <Text style={[styles.colEndUser, { width: '15%' }]}>{formatDocumentHonorific(job.endUserName, '様', '-')}</Text>
 
                                     <View style={{ width: '35%' }}>
                                         <Text style={{ fontSize: 9, fontWeight: 'bold', marginBottom: 2 }}>{watchInfo}</Text>

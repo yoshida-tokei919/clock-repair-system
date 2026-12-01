@@ -1,6 +1,7 @@
 import { formatWatchInformation } from '@/lib/timepiece-type';
 import type { TimepieceType } from '@prisma/client';
 import { formatEstimateLinePrice } from './estimate-line-price';
+import { formatDocumentHonorific } from './document-honorific';
 import { customerPlanName, selectedOptionTotal } from '@/lib/estimate-option-totals';
 import { customerOptionLineLabel } from '@/lib/customer-option-line-label';
 
@@ -57,17 +58,6 @@ export function createEstimateServerDocumentElement(
 ) {
   const { Document, Page, StyleSheet, Text, View } = renderer;
   const el = ReactRuntime.createElement;
-  const stripHonorific = (value: string) => value.trim().replace(/\s*(御中|様)$/, "").trim();
-  const withOnchu = (value: string) => {
-    const name = stripHonorific(value);
-    return name ? `${name} 御中` : "御中";
-  };
-  const withSama = (value?: string) => {
-    const name = stripHonorific(value || "");
-    return name ? `${name} 様` : "-";
-  };
-  const withCustomerHonorific = (value: string, customerType?: string) =>
-    customerType === "business" ? withOnchu(value) : withSama(value);
   const isB2C = data.customer.type === "individual" && data.pricingTaxMode !== "INCLUSIVE";
   const inclusive = !isB2C && data.pricingTaxMode === "INCLUSIVE";
   const mode = data.pricingTaxMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE";
@@ -169,7 +159,7 @@ export function createEstimateServerDocumentElement(
         el(
           View,
           { style: { width: "55%" } },
-          el(Text, { style: styles.recipient }, withCustomerHonorific(data.customer.name, data.customer.type)),
+          el(Text, { style: styles.recipient }, formatDocumentHonorific(data.customer.name, data.customer.type === "business" ? "御中" : "様", data.customer.type === "business" ? "御中" : "-")),
           el(Text, { style: { marginTop: 4 } }, data.customer.address || ""),
           el(Text, { style: { marginTop: 10 } }, "下記の通りお見積申し上げます。")
         ),
@@ -233,7 +223,7 @@ export function createEstimateServerDocumentElement(
               el(Text, { style: [styles.small, { width: columns.no, fontWeight: "bold" }] }, String(index + 1)),
               el(Text, { style: [styles.small, { width: columns.inquiry }] }, job.inquiryNumber),
               el(Text, { style: [styles.small, { width: columns.partnerRef, paddingLeft: 2 }] }, job.partnerRef || "-"),
-              el(Text, { style: [styles.small, { width: columns.endUser, textAlign: "right", paddingRight: 5 }] }, withSama(job.endUserName)),
+              el(Text, { style: [styles.small, { width: columns.endUser, textAlign: "right", paddingRight: 5 }] }, formatDocumentHonorific(job.endUserName, "様", "-")),
               el(Text, { style: [styles.small, { width: columns.watch, textAlign: "right", paddingRight: 4, fontWeight: "bold" }] }, watchInfo),
               el(
                 View,

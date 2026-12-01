@@ -5,6 +5,7 @@ import { formatPartDisplay } from '@/lib/formatPartDisplay';
 import { formatWatchInformation } from '@/lib/timepiece-type';
 import type { TimepieceType } from '@prisma/client';
 import { formatEstimateLinePrice } from './estimate-line-price';
+import { formatDocumentHonorific } from './document-honorific';
 
 Font.register({
   family: 'Noto Sans JP',
@@ -50,24 +51,6 @@ export interface EstimateDocumentProps {
   }
 }
 
-function stripHonorific(value: string) {
-  return value.trim().replace(/\s*(御中|様)$/, "").trim();
-}
-
-function withOnchu(value: string) {
-  const name = stripHonorific(value);
-  return name ? `${name} 御中` : "御中";
-}
-
-function withSama(value?: string) {
-  const name = stripHonorific(value || "");
-  return name ? `${name} 様` : "-";
-}
-
-function withCustomerHonorific(value: string, customerType?: string) {
-  return customerType === "business" ? withOnchu(value) : withSama(value);
-}
-
 export function EstimateDocument({ data }: EstimateDocumentProps) {
   return (
     <Document>
@@ -84,7 +67,7 @@ export function EstimateDocument({ data }: EstimateDocumentProps) {
         {/* INFO */}
         <View style={styles.infoArea}>
           <View style={{ width: '55%' }}>
-            <Text style={styles.recipient}>{withCustomerHonorific(data.customer.name, data.customer.type)}</Text>
+            <Text style={styles.recipient}>{formatDocumentHonorific(data.customer.name, data.customer.type === 'business' ? '御中' : '様', data.customer.type === 'business' ? '御中' : '-')}</Text>
             <Text style={{ fontSize: 9, color: '#555', marginTop: 4 }}>{data.customer.address || ""}</Text>
             <Text style={{ fontSize: 9, marginTop: 10 }}>下記の通り御見積申し上げます。</Text>
           </View>
@@ -120,7 +103,7 @@ export function EstimateDocument({ data }: EstimateDocumentProps) {
                   <Text style={[styles.colNo, { width: '2.5%' }]}>{idx + 1}</Text>
                   <Text style={[styles.colInquiry, { width: '6.5%' }]}>{job.inquiryNumber}</Text>
                   <Text style={[styles.colInquiry, { width: '8.5%', fontSize: 8 }]}>{job.partnerRef || '-'}</Text>
-                  <Text style={[styles.colEndUser, { width: '9%', paddingRight: 5 }]}>{withSama(job.endUserName)}</Text>
+                  <Text style={[styles.colEndUser, { width: '9%', paddingRight: 5 }]}>{formatDocumentHonorific(job.endUserName, '様', '-')}</Text>
                   <Text style={[styles.colWatch, { width: '20.5%', fontSize: 8, paddingRight: 2 }]}>{watchInfo}</Text>
 
                   {/* 作業明細 */}

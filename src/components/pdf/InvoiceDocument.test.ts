@@ -61,3 +61,13 @@ test("inclusive individual invoice keeps B2C job rows and prepayment presentatio
   assert.match(output, /¥\s*49,000/);
   assert.doesNotMatch(output, /納品書番号|お振込先|御中/);
 });
+
+test("invoice renderer normalizes business and personal recipients", () => {
+  for (const [name, type, expected] of [
+    ["時計商事 様 御中御中", "business", "時計商事 御中"],
+    ["山田 太郎 御中 様様", "individual", "山田 太郎 様"],
+  ] as const) {
+    const output = texts(InvoiceDocument({ data: { ...base, customer: { name, type } } }));
+    assert.ok(output.includes(expected));
+  }
+});

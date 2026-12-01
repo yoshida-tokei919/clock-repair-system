@@ -63,3 +63,17 @@ test("business delivery keeps onchu and workshop telephone", () => {
   assert.doesNotMatch(output, /御中\s*御中|時計商事 様/);
   assert.match(output, /TEL: 090-2041-8275/);
 });
+
+test("business delivery normalizes recipient and end-user names", () => {
+  for (const endUserName of ["佐藤 花子", "佐藤 花子 様", "佐藤 花子 御中 様様", " "]) {
+    const output = texts(DeliveryDocument({ data: {
+      deliveryNumber: "BD-002", date: "2026/12/02",
+      customer: { name: "時計商事 様 御中御中", type: "business" },
+      jobs: [{ inquiryNumber: "K-002", endUserName, watch: { brand: "A", model: "M" }, items: [] }],
+      taxRate: 0.1, shippingFee: 0,
+    } })).join(" ");
+    assert.match(output, /時計商事 御中/);
+    assert.ok(output.includes(endUserName.trim() ? "佐藤 花子 様" : "-"));
+    assert.doesNotMatch(output, /様様|御中御中/);
+  }
+});

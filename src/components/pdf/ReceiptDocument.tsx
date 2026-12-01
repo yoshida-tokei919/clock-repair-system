@@ -1,5 +1,6 @@
 import React from 'react';
 import { Page, Text, View, Document, StyleSheet, Font } from '@react-pdf/renderer';
+import { formatDocumentHonorific } from './document-honorific';
 
 Font.register({
     family: 'Noto Sans JP',
@@ -58,7 +59,7 @@ export function ReceiptDocument({ data }: ReceiptDocumentProps) {
                     <Text style={styles.date}>{data.date}</Text>
 
                     <View style={styles.row}>
-                        <Text style={[styles.value, { textAlign: 'left', width: '70%', fontSize: 14 }]}>{data.customerName} 様</Text>
+                        <Text style={[styles.value, { textAlign: 'left', width: '70%', fontSize: 14 }]}>{formatDocumentHonorific(data.customerName, '様')}</Text>
                     </View>
 
                     <Text style={styles.title}>領収書</Text>

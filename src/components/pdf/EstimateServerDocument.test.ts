@@ -67,6 +67,22 @@ test("ordinary B2B estimate keeps standard rows without option labels", () => {
   assert.equal(flatten(tree).filter(node => node.type === "View" && node.props.wrap === false).length, 0);
 });
 
+test("server estimate normalizes recipient and end-user honorifics", () => {
+  const data: EstimateServerDocumentProps["data"] = {
+    ...base, customer: { name: "時計商事 様 御中御中", type: "business" },
+    jobs: [{ ...base.jobs[0], endUserName: "佐藤 花子 御中 様様" },
+      { ...base.jobs[1], endUserName: " " }],
+  };
+  const rendered = texts(createEstimateServerDocumentElement(runtime, renderer, data));
+  assert.ok(rendered.includes("時計商事 御中"));
+  assert.ok(rendered.includes("佐藤 花子 様"));
+  assert.ok(rendered.includes("-"));
+  const personal = texts(createEstimateServerDocumentElement(runtime, renderer, {
+    ...base, customer: { name: "山田 太郎 御中 様", type: "individual" }, jobs: [],
+  }));
+  assert.ok(personal.includes("山田 太郎 様"));
+});
+
 test("estimate PDF uses compact line prices and keeps the per-watch aggregate", () => {
   const data: EstimateServerDocumentProps["data"] = { ...base, jobs: [{
     ...base.jobs[0], items: [
