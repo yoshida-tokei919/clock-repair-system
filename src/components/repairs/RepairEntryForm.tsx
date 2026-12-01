@@ -396,7 +396,8 @@ const AdvancedCombobox: React.FC<{
     disabled?: boolean;
     requireSelection?: boolean;
     className?: string;
-}> = ({ value, onChange, onSearchChange, onSelectOption, onUpsert, placeholder, options, disabled, requireSelection = false, className }) => {
+    repairIme?: "ascii" | "japanese";
+}> = ({ value, onChange, onSearchChange, onSelectOption, onUpsert, placeholder, options, disabled, requireSelection = false, className, repairIme }) => {
     const [isOpen, setIsOpen] = useState(false);
     const [search, setSearch] = useState("");
     const [activeIndex, setActiveIndex] = useState(-1);
@@ -459,6 +460,7 @@ const AdvancedCombobox: React.FC<{
             >
                 <input
                     ref={inputRef}
+                    data-repair-ime={repairIme}
                     className="bg-transparent border-0 p-0 text-xs w-full focus:outline-none placeholder:text-zinc-400 text-zinc-900"
                     placeholder={placeholder}
                     value={displayValue}
@@ -3068,7 +3070,7 @@ ${shopName}
                                     <Label className="text-xs font-semibold text-zinc-500">顧客</Label>
                                     <div className="flex gap-1">
                                         <AdvancedCombobox
-                                            placeholder="名前検索 / 新規入力..."
+                                            repairIme="japanese" placeholder="名前検索 / 新規入力..."
                                             value={customerName}
                                             onChange={(value) => {
                                                 if (!customerTypeSelection) return;
@@ -3119,11 +3121,11 @@ ${shopName}
                                     <>
                                         <div className="space-y-1">
                                             <Label className="text-xs font-semibold text-zinc-500">エンドユーザー</Label>
-                                            <Input className="h-8 text-sm" value={endUserName} onChange={e => setEndUserName(e.target.value)} />
+                                            <Input className="h-8 text-sm" data-repair-ime="japanese" value={endUserName} onChange={e => setEndUserName(e.target.value)} />
                                         </div>
                                         <div className="space-y-1">
                                             <Label className="text-xs font-semibold text-zinc-500">管理番号</Label>
-                                            <Input className="h-8 text-sm font-mono" value={partnerRef} onChange={e => setPartnerRef(e.target.value)} />
+                                            <Input className="h-8 text-sm font-mono" data-repair-ime="ascii" value={partnerRef} onChange={e => setPartnerRef(e.target.value)} />
                                         </div>
                                     </>
                                 )}
@@ -3152,10 +3154,10 @@ ${shopName}
                                         <TimepieceTypeCombobox value={timepieceType} onChange={setTimepieceType} disabled={isReadOnly} />
                                     </FormRow>
                                     <FormRow label="ブランド">
-                                        <AdvancedCombobox value={brand} onChange={handleWatchBrandChange} options={brandOpts} placeholder="ブランド名..." requireSelection />
+                                        <AdvancedCombobox repairIme="ascii" value={brand} onChange={handleWatchBrandChange} options={brandOpts} placeholder="ブランド名..." requireSelection />
                                     </FormRow>
                                     <FormRow label="モデル">
-                                        <AdvancedCombobox value={model} onChange={(value) => {
+                                        <AdvancedCombobox repairIme="ascii" value={model} onChange={(value) => {
                                             if (value !== model) {
                                                 setRefName("");
                                                 setCaseRefName("");
@@ -3165,14 +3167,14 @@ ${shopName}
                                         }} options={modelOpts} placeholder="モデル名..." />
                                     </FormRow>
                                     <FormRow label="モデルRef">
-                                        <AdvancedCombobox value={refName} onChange={(value) => {
+                                        <AdvancedCombobox repairIme="ascii" value={refName} onChange={(value) => {
                                             setRefName(value);
                                             setSelectedWorkOption(null);
                                             setWorkOpts([]);
                                         }} options={refOpts} placeholder="モデルRef..." />
                                     </FormRow>
                                     <FormRow label="ケースRef">
-                                        <AdvancedCombobox value={caseRefName} onChange={(value) => {
+                                        <AdvancedCombobox repairIme="ascii" value={caseRefName} onChange={(value) => {
                                             setCaseRefName(value);
                                             setSelectedWorkOption(null);
                                             setWorkOpts([]);
@@ -3195,10 +3197,10 @@ ${shopName}
                                             ) : (
                                                 <div className="space-y-1">
                                                     <FormRow label="メーカー">
-                                                        <AdvancedCombobox value={movementMaker} onChange={handleMovementMakerChange} options={movementMakerOpts} placeholder="OMEGA / ETA..." />
+                                                        <AdvancedCombobox repairIme="ascii" value={movementMaker} onChange={handleMovementMakerChange} options={movementMakerOpts} placeholder="OMEGA / ETA..." />
                                                     </FormRow>
                                                     <FormRow label="Cal">
-                                                        <AdvancedCombobox value={movementCaliber} onChange={setMovementCaliber} options={filteredMovementCalOpts} placeholder="1120..." />
+                                                        <AdvancedCombobox repairIme="ascii" value={movementCaliber} onChange={setMovementCaliber} options={filteredMovementCalOpts} placeholder="1120..." />
                                                     </FormRow>
                                                     {movementMakerId && filteredMovementCalOpts.length === 0 ? (
                                                         <p className="pl-[72px] text-[11px] text-zinc-500">このメーカーのCal候補は未登録です。</p>
@@ -3222,10 +3224,10 @@ ${shopName}
                                             ) : (
                                                 <div className="space-y-1">
                                                     <FormRow label="メーカー">
-                                                        <AdvancedCombobox value={baseMovementMaker} onChange={handleBaseMovementMakerChange} options={movementMakerOpts} placeholder="ETA..." />
+                                                        <AdvancedCombobox repairIme="ascii" value={baseMovementMaker} onChange={handleBaseMovementMakerChange} options={movementMakerOpts} placeholder="ETA..." />
                                                     </FormRow>
                                                     <FormRow label="Cal">
-                                                        <AdvancedCombobox value={baseMovementCaliber} onChange={setBaseMovementCaliber} options={filteredBaseMovementCalOpts} placeholder="2892.A2..." />
+                                                        <AdvancedCombobox repairIme="ascii" value={baseMovementCaliber} onChange={setBaseMovementCaliber} options={filteredBaseMovementCalOpts} placeholder="2892.A2..." />
                                                     </FormRow>
                                                     {baseMovementMakerId && filteredBaseMovementCalOpts.length === 0 ? (
                                                         <p className="pl-[72px] text-[11px] text-zinc-500">このメーカーのCal候補は未登録です。</p>
@@ -3235,10 +3237,10 @@ ${shopName}
                                         </div>
                                     </div>
                                     <FormRow label="シリアル">
-                                        <Input className="h-8 text-sm font-mono" value={serial} onChange={e => setSerial(e.target.value)} placeholder="X123456" />
+                                        <Input className="h-8 text-sm font-mono" data-repair-ime="ascii" value={serial} onChange={e => setSerial(e.target.value)} placeholder="X123456" />
                                     </FormRow>
                                     <FormRow label="付属品">
-                                        <Input className="h-8 text-sm" value={accessories} onChange={e => setAccessories(e.target.value)} placeholder="箱、保証書等..." />
+                                        <Input className="h-8 text-sm" data-repair-ime="japanese" value={accessories} onChange={e => setAccessories(e.target.value)} placeholder="箱、保証書等..." />
                                     </FormRow>
                                 </div>
                                 <div className="lg:pt-1">
@@ -3264,13 +3266,13 @@ ${shopName}
                         {/* ③依頼内容・社内メモ・連絡事項 */}
                         <Card className="p-3 shadow-sm bg-white flex flex-col gap-2">
                             <FormRow label="依頼内容" className="sm:items-start">
-                                <Textarea className="min-h-[64px] text-sm resize-none bg-yellow-50/50" value={diagnosis} onChange={e => setDiagnosis(e.target.value)} />
+                                <Textarea className="min-h-[64px] text-sm resize-none bg-yellow-50/50" data-repair-ime="japanese" value={diagnosis} onChange={e => setDiagnosis(e.target.value)} />
                             </FormRow>
                             <FormRow label="社内メモ" className="sm:items-start">
-                                <Textarea className="min-h-[52px] text-sm resize-none bg-zinc-50" value={internalNotes} onChange={e => setInternalNotes(e.target.value)} />
+                                <Textarea className="min-h-[52px] text-sm resize-none bg-zinc-50" data-repair-ime="japanese" value={internalNotes} onChange={e => setInternalNotes(e.target.value)} />
                             </FormRow>
                             <FormRow label="お客様連絡" className="sm:items-start">
-                                <Textarea className="min-h-[52px] text-sm resize-none bg-blue-50/40 border-blue-200" value={customerNote} onChange={e => setCustomerNote(e.target.value)} placeholder="お客様へお伝えする事項を入力（見積書のご連絡事項欄に印字されます）" />
+                                <Textarea className="min-h-[52px] text-sm resize-none bg-blue-50/40 border-blue-200" data-repair-ime="japanese" value={customerNote} onChange={e => setCustomerNote(e.target.value)} placeholder="お客様へお伝えする事項を入力（見積書のご連絡事項欄に印字されます）" />
                             </FormRow>
                         </Card>
                     </div>
@@ -3353,7 +3355,7 @@ ${shopName}
                                         <div className="col-span-1">
                                             <input
                                                 type="number"
-                                                className="h-8 w-full text-right text-sm bg-zinc-50 border border-zinc-200 rounded px-1.5 font-mono"
+                                                data-repair-ime="ascii" className="h-8 w-full text-right text-sm bg-zinc-50 border border-zinc-200 rounded px-1.5 font-mono"
                                                 value={item.cost ?? ""}
                                                 placeholder="―"
                                                 onChange={e => setLineItems(lineItems.map((li, i) =>
@@ -3364,7 +3366,7 @@ ${shopName}
                                         <div className="col-span-2">
                                             <input
                                                 type="number"
-                                                className="h-8 w-full text-right text-sm border border-zinc-200 rounded px-1.5 font-mono"
+                                                data-repair-ime="ascii" className="h-8 w-full text-right text-sm border border-zinc-200 rounded px-1.5 font-mono"
                                                  value={pricingTaxMode === "INCLUSIVE" && isPartItem && !item.partsMasterId ? item.basePrice ?? "" : item.price}
                                                 onChange={e => setLineItems(lineItems.map((li, i) =>
                                                      i === idx ? pricingTaxMode === "INCLUSIVE" && li.category.includes("part") && !li.partsMasterId
@@ -3380,7 +3382,7 @@ ${shopName}
                                          <div className="col-span-1 flex flex-col gap-1">
                                             <input
                                                 type="number"
-                                                className="h-8 w-full text-center text-sm border border-zinc-200 rounded px-1.5"
+                                                data-repair-ime="ascii" className="h-8 w-full text-center text-sm border border-zinc-200 rounded px-1.5"
                                                 value={item.quantity}
                                                 min={1}
                                                 onChange={e => setLineItems(lineItems.map((li, i) =>
@@ -3618,18 +3620,18 @@ ${shopName}
                                         <Input className="h-9 text-sm flex-1" placeholder="備考/仕様" value={newItemSpec} onChange={e => setNewItemSpec(e.target.value)} />
                                         <div className="relative w-20">
                                             <span className="absolute left-2 top-2.5 text-xs text-zinc-400">仕入</span>
-                                            <Input className="h-9 text-sm pl-8 font-mono text-right" placeholder="0" value={newItemCost} onChange={e => setNewItemCost(e.target.value)} />
+                                            <Input data-repair-ime="ascii" className="h-9 text-sm pl-8 font-mono text-right" placeholder="0" value={newItemCost} onChange={e => setNewItemCost(e.target.value)} />
                                         </div>
                                         <div className="relative w-24">
                                              {pricingTaxMode === "INCLUSIVE" && <span className="absolute -top-4 left-0 whitespace-nowrap text-[10px] text-zinc-600">{isAddingPartItem ? "部品上代（税抜）" : "技術料（税込）"}</span>}
                                             <span className="absolute left-2 top-2.5 text-xs">¥</span>
-                                            <Input className="h-9 text-sm pl-5 font-mono text-right" placeholder="0" value={newItemPrice} onChange={e => {
+                                            <Input data-repair-ime="ascii" className="h-9 text-sm pl-5 font-mono text-right" placeholder="0" value={newItemPrice} onChange={e => {
                                                 setNewItemPrice(e.target.value);
                                                 setNewItemPriceManuallyEdited(true);
                                                 autoFilledPricingRuleIdRef.current = null;
                                             }} />
                                         </div>
-                                        <Input className="h-9 text-sm w-14 text-center font-mono" placeholder="1" value={newItemQty} onChange={e => setNewItemQty(e.target.value)} type="number" min={1} />
+                                        <Input data-repair-ime="ascii" className="h-9 text-sm w-14 text-center font-mono" placeholder="1" value={newItemQty} onChange={e => setNewItemQty(e.target.value)} type="number" min={1} />
                                          <input list="estimate-quantity-units" maxLength={20} aria-label="新規明細の数量単位" placeholder="単位" className="h-9 w-16 rounded border border-zinc-300 px-1 text-center text-xs" value={newItemUnit} onChange={e => { setNewItemUnit(e.target.value); setNewItemUnitManuallyEdited(true); }} />
                                          <datalist id="estimate-quantity-units">{QUANTITY_UNITS.map(unit => <option key={unit} value={unit} />)}</datalist>
                                         <Button size="sm" className="h-9 w-10 p-0 bg-blue-600 hover:bg-blue-700" onClick={() => {

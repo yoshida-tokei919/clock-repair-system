@@ -1,0 +1,7 @@
+{
+  "name": "com.yoshidawatchrepair.repair_ime_poc",
+  "description": "Local Repair IME proof of concept",
+  "path": "REPLACE_WITH_ABSOLUTE_PATH_TO_COMPILED_EXE",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://REPLACE_WITH_EXACT_EDGE_EXTENSION_ID/"]
+}
