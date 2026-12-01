@@ -3460,6 +3460,7 @@ ${shopName}
                                             className="flex-1"
                                             placeholder="作業名 / 部品名を入力..."
                                             value={newItemName}
+                                            repairIme="japanese"
                                             onChange={(v) => {
                                                 setNewItemName(v);
                                                 setSelectedWorkOption(null);
@@ -3617,7 +3618,7 @@ ${shopName}
                                         </div>
                                     )}
                                     <div className="flex gap-2">
-                                        <Input className="h-9 text-sm flex-1" placeholder="備考/仕様" value={newItemSpec} onChange={e => setNewItemSpec(e.target.value)} />
+                                        <Input data-repair-ime="japanese" className="h-9 text-sm flex-1" placeholder="備考/仕様" value={newItemSpec} onChange={e => setNewItemSpec(e.target.value)} />
                                         <div className="relative w-20">
                                             <span className="absolute left-2 top-2.5 text-xs text-zinc-400">仕入</span>
                                             <Input data-repair-ime="ascii" className="h-9 text-sm pl-8 font-mono text-right" placeholder="0" value={newItemCost} onChange={e => setNewItemCost(e.target.value)} />
@@ -3632,7 +3633,7 @@ ${shopName}
                                             }} />
                                         </div>
                                         <Input data-repair-ime="ascii" className="h-9 text-sm w-14 text-center font-mono" placeholder="1" value={newItemQty} onChange={e => setNewItemQty(e.target.value)} type="number" min={1} />
-                                         <input list="estimate-quantity-units" maxLength={20} aria-label="新規明細の数量単位" placeholder="単位" className="h-9 w-16 rounded border border-zinc-300 px-1 text-center text-xs" value={newItemUnit} onChange={e => { setNewItemUnit(e.target.value); setNewItemUnitManuallyEdited(true); }} />
+                                         <input data-repair-ime="japanese" list="estimate-quantity-units" maxLength={20} aria-label="新規明細の数量単位" placeholder="単位" className="h-9 w-16 rounded border border-zinc-300 px-1 text-center text-xs" value={newItemUnit} onChange={e => { setNewItemUnit(e.target.value); setNewItemUnitManuallyEdited(true); }} />
                                          <datalist id="estimate-quantity-units">{QUANTITY_UNITS.map(unit => <option key={unit} value={unit} />)}</datalist>
                                         <Button size="sm" className="h-9 w-10 p-0 bg-blue-600 hover:bg-blue-700" onClick={() => {
                                             if (isAddingPartItem && (!selectedPartCategoryKey || !selectedPartNameKey || !selectedPartNameMaster?.id)) {
