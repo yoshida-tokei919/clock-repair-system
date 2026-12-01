@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Repair IME local proof of concept",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Opt-in focus routing for the repair detail page only.",
   "permissions": ["nativeMessaging", "storage"],
   "host_permissions": ["https://yoshidawatchrepair.com/*"],

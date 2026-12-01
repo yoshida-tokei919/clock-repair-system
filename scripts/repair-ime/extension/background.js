@@ -1,6 +1,6 @@
 const HOST = 'com.yoshidawatchrepair.repair_ime_poc';
 const ORIGIN = /^https:\/\/yoshidawatchrepair\.com(?:[/?#]|$)/;
-const ROUTE = /^https:\/\/yoshidawatchrepair\.com\/repairs\/[0-9]+\/?(?:[?#].*)?$/;
+const ROUTE = /^https:\/\/yoshidawatchrepair\.com\/repairs\/(?:[0-9]+|new)\/?(?:[?#].*)?$/;
 const MODES = new Set(['ascii', 'japanese']);
 
 async function updateBadge() {

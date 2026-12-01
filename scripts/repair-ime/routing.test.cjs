@@ -72,6 +72,17 @@ test('background routes only enabled, current, top-frame repair focus', async ()
   onMessage(focus(), spaSender); await flush();
   assert.equal(sent.length, beforeStale);
   assert.equal(probeResponses.length, 0);
+  const newUrl = 'https://yoshidawatchrepair.com/repairs/new?tab=items#price';
+  const newSender = { ...sender, tab: { ...sender.tab, url: newUrl } };
+  activeUrl = newUrl;
+  for (const mode of ['ascii', 'japanese']) {
+    onMessage({ ...focus(), mode }, newSender); await flush();
+    assert.equal(sent.at(-1).mode, mode);
+  }
+  assert.equal(sent.length, beforeStale + 2);
+  activeUrl = 'https://yoshidawatchrepair.com/repairs/newer';
+  onMessage(focus(), newSender); await flush();
+  assert.equal(sent.length, beforeStale + 2);
 });
 
 test('content emits only marked focus and rejects stale or composing focus', () => {
@@ -112,4 +123,16 @@ test('content emits only marked focus and rejects stale or composing focus', () 
   assert.equal(messages.length, 1);
   focused = false; listeners.blur();
   assert.equal(probe({ kind: 'probe', mode: 'ascii', sequence: 2 }), false);
+  focused = true;
+  location.pathname = '/repairs/new';
+  for (const mode of ['ascii', 'japanese']) {
+    activeElement = new HTMLElement(mode);
+    listeners.focusin({ target: activeElement });
+    assert.equal(messages.at(-1).mode, mode);
+    assert.equal(probe({ kind: 'probe', mode, sequence: messages.at(-1).sequence }), true);
+  }
+  const accepted = messages.length;
+  location.pathname = '/repairs/newer';
+  listeners.focusin({ target: activeElement });
+  assert.equal(messages.length, accepted);
 });

@@ -4,10 +4,11 @@ This is local, opt-in preview code. Nothing here registers a native host, instal
 extension, changes Edge policy, or activates production behavior. The extension's
 toolbar action starts **OFF** and toggles only this extension's local `enabled` state.
 The next eligible focus after enabling triggers a request. It handles only the top
-frame of `https://yoshidawatchrepair.com/repairs/<numeric id>`.
+frame of `https://yoshidawatchrepair.com/repairs/<numeric id>` or
+`https://yoshidawatchrepair.com/repairs/new`.
 The content script loads across the same app origin so Next.js navigation from
 `/repairs` or `/admin` can enter a repair page. Focus processing is limited to
-numeric repair paths, including query strings and hashes.
+those repair paths, including query strings and hashes.
 
 ## Setup preview (not performed)
 

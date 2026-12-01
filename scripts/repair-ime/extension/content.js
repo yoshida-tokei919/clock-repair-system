@@ -1,5 +1,5 @@
 (() => {
-  const route = /^\/repairs\/[0-9]+\/?$/;
+  const route = /^\/repairs\/(?:[0-9]+|new)\/?$/;
   if (window.top !== window) return;
   let sequence = 0;
   let composing = false;
