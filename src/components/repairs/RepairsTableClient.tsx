@@ -17,6 +17,7 @@ import { DeliveryIssueDialog } from "@/components/documents/DeliveryIssueDialog"
 import type { DeliveryShippingInput } from "@/lib/delivery-shipping";
 import type { CustomerDefaultShipping } from "@/lib/customer-default-shipping";
 import type { RepairTagReleasePreview } from "@/lib/repair-tag-release";
+import type { BulkDeliveryPreview } from "@/lib/repair-bulk-delivery";
 import { RepairListView, type ListRepair } from "@/components/repairs/RepairListView";
 
 interface RepairsTableClientProps {
@@ -30,6 +31,11 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
     const [selectedIds, setSelectedIds] = useState<number[]>([]);
     const [tagPreview, setTagPreview] = useState<RepairTagReleasePreview | null>(null);
     const [tagBusy, setTagBusy] = useState(false);
+    const [deliveryPreview, setDeliveryPreview] = useState<BulkDeliveryPreview | null>(null);
+    const [deliveryBusy, setDeliveryBusy] = useState(false);
+    const [releaseOnDelivery, setReleaseOnDelivery] = useState(true);
+    const deliverySubmitting = useRef(false);
+    const deliverySelectedIds = useRef<number[]>([]);
     const tagLocked = useRef(false);
     const tagSubmitting = useRef(false);
     const tagSelectedIds = useRef<number[]>([]);
@@ -136,6 +142,57 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
             tagSelectedIds.current = [];
             tagLocked.current = false;
         } finally { tagSubmitting.current = false; setTagBusy(false); }
+    };
+
+    const closeDeliveryPreview = () => {
+        if (deliveryBusy) return;
+        setDeliveryPreview(null);
+        deliverySelectedIds.current = [];
+        tagLocked.current = false;
+    };
+
+    const openDeliveryPreview = async () => {
+        if (tagLocked.current || selectedIds.length === 0) return;
+        tagLocked.current = true;
+        deliverySelectedIds.current = [...selectedIds];
+        setReleaseOnDelivery(true);
+        setDeliveryBusy(true);
+        try {
+            const response = await fetch("/api/repairs/bulk-delivery", { method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ repairIds: deliverySelectedIds.current }) });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "納品対象を確認できませんでした。");
+            setDeliveryPreview(result as BulkDeliveryPreview);
+        } catch (error) {
+            tagLocked.current = false;
+            deliverySelectedIds.current = [];
+            toast({ title: "一括納品の確認に失敗しました", description: error instanceof Error ? error.message : "再読み込みしてください", variant: "destructive" });
+        } finally { setDeliveryBusy(false); }
+    };
+
+    const confirmDelivery = async () => {
+        if (!deliveryPreview?.deliverable || deliverySubmitting.current) return;
+        deliverySubmitting.current = true;
+        setDeliveryBusy(true);
+        try {
+            const response = await fetch("/api/repairs/bulk-delivery", { method: "PUT", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ confirmed: true, repairIds: deliverySelectedIds.current, releaseTags: releaseOnDelivery,
+                    snapshot: deliveryPreview.rows.map(row => ({ repairId: row.repairId, assignmentId: row.assignmentId, physicalTagId: row.physicalTagId })) }) });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "一括納品に失敗しました。");
+            toast({ title: `${result.deliveredCount}件を納品済みにしました`,
+                description: releaseOnDelivery ? `NFCタグ割当 ${result.releasedCount}件解除、未割当 ${result.skippedCount}件。` : "NFCタグ割当は維持しました。" });
+            setSelectedIds([]);
+            router.refresh();
+        } catch (error) {
+            toast({ title: "一括納品に失敗しました", description: error instanceof Error ? error.message : "再確認してください", variant: "destructive" });
+        } finally {
+            setDeliveryPreview(null);
+            deliverySelectedIds.current = [];
+            tagLocked.current = false;
+            deliverySubmitting.current = false;
+            setDeliveryBusy(false);
+        }
     };
 
     const handleBulkAction = async (type: "delivery" | "estimate" | "invoice" | "warranty", issueDate?: string, allocations?: Record<number, { paymentId: number; allocatedAmount: number }[]>, shipping?: DeliveryShippingInput) => {
@@ -245,6 +302,9 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
                     <Button size="sm" variant="outline" onClick={openTagPreview} disabled={isGenerating || tagLocked.current}>
                         NFCタグ割当解除
                     </Button>
+                    <Button size="sm" onClick={openDeliveryPreview} disabled={isGenerating || tagLocked.current}>
+                        選択案件を納品済みにする
+                    </Button>
                 </div>
             )}
 
@@ -255,6 +315,28 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
                     const message = repair.customerMessages?.[0];
                     if (message) setActiveMessage({ ...message, repairId: repair.id, inquiryNumber: repair.inquiryNumber });
                 }} />
+            <Dialog open={deliveryPreview !== null} onOpenChange={open => !open && closeDeliveryPreview()}>
+                <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
+                    <DialogHeader><DialogTitle>一括納品の確認</DialogTitle></DialogHeader>
+                    <p className="text-sm">選択した{deliverySelectedIds.current.length}件を「作業完了」から「納品済み」に変更し、実納品日とステータス履歴を記録します。</p>
+                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={releaseOnDelivery} disabled={deliveryBusy}
+                        onChange={event => setReleaseOnDelivery(event.target.checked)} />選択案件の有効なNFCタグ割当をすべて解除する</label>
+                    <p className="text-sm">解除対象 {deliveryPreview?.eligibleCount ?? 0}件 / タグ未割当 {deliveryPreview?.skippedCount ?? 0}件。タグのUIDと割当履歴は保持されます。</p>
+                    {!!deliveryPreview?.blockers.length && <p className="text-sm text-red-700">{deliveryPreview.blockers.join(" ")}</p>}
+                    {releaseOnDelivery && deliveryPreview?.rows.some(row => row.status === "INVALID_ASSIGNMENT") &&
+                        <p className="text-sm text-red-700">無効なNFCタグ割当があります。解除を選択したまま納品できません。</p>}
+                    <ul className="max-h-80 space-y-1 overflow-y-auto text-sm">
+                        {deliveryPreview?.rows.map(row => <li key={row.repairId} className="rounded border p-2">
+                            {row.inquiryNumber} / {row.shortCode ?? "タグなし"} / {row.status === "READY" ? "有効な割当" : row.status === "NO_ACTIVE_ASSIGNMENT" ? "未割当" : "割当を確認してください"}
+                        </li>)}
+                    </ul>
+                    <DialogFooter>
+                        <Button variant="outline" onClick={closeDeliveryPreview} disabled={deliveryBusy}>戻る</Button>
+                        <Button onClick={confirmDelivery} disabled={deliveryBusy || !deliveryPreview?.deliverable ||
+                            (releaseOnDelivery && !!deliveryPreview?.rows.some(row => row.status === "INVALID_ASSIGNMENT"))}>確認して納品済みにする</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
             <Dialog open={tagPreview !== null} onOpenChange={open => !open && closeTagPreview()}>
                 <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
                     <DialogHeader><DialogTitle>NFCタグ割当解除の確認</DialogTitle></DialogHeader>

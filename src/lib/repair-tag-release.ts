@@ -57,7 +57,7 @@ export function parseRepairTagReleaseRequest(body: unknown): { repairIds: number
 }
 
 type Reader = Pick<PrismaClient, "repair" | "physicalTagAssignment">;
-async function inspect(db: Reader, repairIds: number[]): Promise<RepairTagReleasePreview> {
+export async function inspectRepairTagAssignments(db: Reader, repairIds: number[]): Promise<RepairTagReleasePreview> {
   const repairs = await db.repair.findMany({ where: { id: { in: repairIds } }, select: { id: true, inquiryNumber: true } });
   if (repairs.length !== repairIds.length) throw new ShipmentTagReleaseError(404, "選択した修理案件が見つかりません。");
   const numbers = new Map(repairs.map(row => [row.id, row.inquiryNumber]));
@@ -80,13 +80,13 @@ async function inspect(db: Reader, repairIds: number[]): Promise<RepairTagReleas
 }
 
 export async function previewRepairTagRelease(db: PrismaClient, repairIds: number[]) {
-  return db.$transaction(tx => inspect(tx, repairIds), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  return db.$transaction(tx => inspectRepairTagAssignments(tx, repairIds), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 }
 
 export async function releaseRepairTags(db: PrismaClient, input: ReturnType<typeof parseRepairTagReleaseRequest>, adminId: number) {
   if (input.confirmed !== true) throw new ShipmentTagReleaseError(400, "明示的な確認が必要です。");
   return db.$transaction(async tx => {
-    const current = await inspect(tx, input.repairIds);
+    const current = await inspectRepairTagAssignments(tx, input.repairIds);
     if (!current.releasable) throw new ShipmentTagReleaseError(409, conflict);
     const expected = new Map(input.snapshot.map(row => [row.repairId, row]));
     if (current.rows.some(row => {

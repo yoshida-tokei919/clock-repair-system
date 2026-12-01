@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { updateRepairStatus } from "@/actions/repair-actions";
 import { Loader2 } from "lucide-react";
@@ -63,6 +63,9 @@ export function RepairListStatusSelect({ id, currentStatus, badgeClassName = '' 
   const [isPending, setIsPending] = useState(false);
   const [warnings, setWarnings] = useState<Warning[]>([]);
   const router = useRouter();
+  useEffect(() => {
+    setStatus(currentStatus);
+  }, [currentStatus]);
   const availableStatuses = status === '送付待ち'
     ? ['受付']
     : STATUS_OPTIONS.filter(s => s !== '送付待ち' || status === '受付');
