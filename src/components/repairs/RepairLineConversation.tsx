@@ -11,8 +11,9 @@ import { RepairAiBriefPanel } from "./RepairAiBriefPanel";
 
 type Classification = { scope: "WATCHES" | "COMMON" | "UNASSIGNED"; source: "AI" | "MANUAL"; confidence: string | null; confirmedAt: string | null; watchIds: number[] } | null;
 type Message = { id: number; inquiryId: number; editable: boolean; direction: "INBOUND" | "OUTBOUND"; messageType: "TEXT" | "IMAGE" | "FILE" | "OTHER"; body: string | null; receivedAt: string | null; sentAt: string | null; createdAt: string; status: string; classification: Classification; relatedRepairIds: number[]; relatedToCurrentRepair: boolean; files: { id: number; mimeType: string | null; width: number | null; height: number | null; uploadStatus: string }[] };
+type UnclassifiedMessage = Pick<Message, "id" | "inquiryId" | "messageType" | "body" | "receivedAt" | "createdAt" | "files">;
 type Pending = { text: string; status: "APPROVED" | "CLAIMED" | "PRE_SEND_FAILED" | "POST_UNCONFIRMED"; approvedAt: string; createdAt: string; relatedRepairIds: number[]; relatedToCurrentRepair: boolean };
-type Payload = { available: boolean; customerId: number; sourceInquiryId: number | null; promotedAt: string | null; originAiSummary: { inquiryId: number; status: string; summary: string; firstReceivedAt: string; lastReceivedAt: string; analysisCompletedAt: string | null } | null; aiBrief: { id: number; modelProvider: string; modelName: string; promptVersion: string; summary: string | null; unresolvedItems: unknown; customerRequirements: unknown; decisions: unknown; replyDraft: string | null; createdAt: string; stale: boolean } | null; sendAvailable: boolean; mappingVerifiedAt: string | null; messages: Message[]; pendingOutboxes: Pending[]; siblingRepairs: { repairId: number; position: number; label: string | null; inquiryNumber: string | null }[]; watchOptions: { id: number; position: number; label: string | null }[]; hasEarlierMessages: boolean };
+type Payload = { available: boolean; customerId: number; sourceInquiryId: number | null; promotedAt: string | null; originAiSummary: { inquiryId: number; status: string; summary: string; firstReceivedAt: string; lastReceivedAt: string; analysisCompletedAt: string | null } | null; aiBrief: { id: number; modelProvider: string; modelName: string; promptVersion: string; summary: string | null; unresolvedItems: unknown; customerRequirements: unknown; decisions: unknown; replyDraft: string | null; createdAt: string; stale: boolean } | null; sendAvailable: boolean; mappingVerifiedAt: string | null; messages: Message[]; unclassifiedMessages: UnclassifiedMessage[]; hasEarlierUnclassifiedMessages: boolean; pendingOutboxes: Pending[]; siblingRepairs: { repairId: number; position: number; label: string | null; inquiryNumber: string | null }[]; watchOptions: { id: number; position: number; label: string | null }[]; hasEarlierMessages: boolean };
 type Item = { kind: "message"; key: string; sortTie: number; at: string; relatedToCurrentRepair: boolean; message: Message } | { kind: "outbox"; key: string; sortTie: number; at: string; relatedToCurrentRepair: boolean; outbox: Pending };
 
 const statusLabels: Record<Pending["status"], string> = { APPROVED: "送信待ち", CLAIMED: "送信処理中", PRE_SEND_FAILED: "送信前エラー", POST_UNCONFIRMED: "送信確認中" };
@@ -134,6 +135,23 @@ export function RepairLineConversation({ repairId }: { repairId: number }) {
     {loading && !payload && <p className="text-sm text-zinc-500">LINE履歴を読み込んでいます…</p>}
     {payload && !payload.available && <p className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">この修理に関連付けられたLINEのやり取りはありません。</p>}
     {payload && <Link className="text-sm text-blue-700 underline" href={`/customers/${payload.customerId}/communications`}>このお客様とのLINE履歴全体を見る</Link>}
+    {payload && <section className="space-y-3 rounded border border-amber-200 bg-amber-50 p-4" aria-label="同じお客様の未分類LINE受信">
+      <h3 className="font-semibold text-amber-950">同じお客様の未分類LINE受信</h3>
+      <p className="text-sm text-amber-900">案件未確定・どの修理案件への連絡か未確認です。この欄は閲覧専用です。</p>
+      {payload.unclassifiedMessages.length > 0 && <p className="text-xs text-amber-800">新しい受信から順に表示しています。</p>}
+      {payload.hasEarlierUnclassifiedMessages && <p className="text-xs text-amber-800">直近50件を新しい順に表示しています。</p>}
+      {payload.unclassifiedMessages.length === 0 && <p className="text-sm text-amber-800">未分類のLINE受信はありません。</p>}
+      {payload.unclassifiedMessages.length > 0 && <div className="max-h-[28rem] space-y-3 overflow-y-auto">
+        {payload.unclassifiedMessages.map((message) => <article key={message.id} className="rounded border bg-white p-3 text-sm">
+          <span className="rounded bg-amber-100 px-1 text-xs text-amber-950">案件未確定</span>
+          {message.body && <p className="mt-2 whitespace-pre-wrap break-words">{message.body}</p>}
+          {message.messageType === "IMAGE" && <div className="mt-2 space-y-2">{message.files.filter((file) => file.uploadStatus === "STORED").map((file) => <img key={file.id} src={`/api/inquiries/${message.inquiryId}/line/files/${file.id}`} alt="LINE受信画像" className="max-h-80 max-w-full rounded object-contain" loading="lazy" />)}</div>}
+          {message.messageType === "FILE" && <p className="mt-2 text-zinc-500">ファイルメッセージ</p>}
+          {message.messageType === "OTHER" && <p className="mt-2 text-zinc-500">その他のLINEメッセージ</p>}
+          <p className="mt-2 text-right text-xs text-zinc-500">受信 · {displayTime(message.receivedAt ?? message.createdAt)}</p>
+        </article>)}
+      </div>}
+    </section>}
     {payload && <RepairAiBriefPanel key={payload.aiBrief?.id ?? "none"} repairId={repairId} originSummary={payload.originAiSummary} aiBrief={payload.aiBrief} canReply={payload.sendAvailable} onApplyReplyDraft={(text) => { setReplyText(text); intentRef.current = null; }} />}
     {payload?.available && <>
       <div className="flex flex-wrap items-center gap-3">
@@ -174,6 +192,7 @@ export function RepairLineConversation({ repairId }: { repairId: number }) {
         <div className="flex justify-end"><Button type="button" onClick={() => void send()} disabled={!payload.sendAvailable || sending || !replyText.trim() || replyText.length > 5000}>{sending ? "追加中…" : "LINE送信待ちに追加"}</Button></div>
       </div>
     </>}
+
   </section>;
 }
 

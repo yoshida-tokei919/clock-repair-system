@@ -4,6 +4,7 @@ import { createApprovedLineManagerSendOutbox, type LineManagerSendOutboxDb } fro
 
 export type RepairLineChatDb = LineManagerSendOutboxDb & Pick<PrismaClient, "inquiryWatch" | "inquiryMessage">;
 const MESSAGE_LIMIT = 200;
+const UNCLASSIFIED_LIMIT = 50;
 const PENDING_OUTBOX_LIMIT = 20;
 
 async function origin(db: RepairLineChatDb, repairId: number) {
@@ -20,7 +21,7 @@ async function origin(db: RepairLineChatDb, repairId: number) {
 export async function getRepairLineChat(db: RepairLineChatDb, repairId: number) {
   const { customerId, promotion } = await origin(db, repairId);
   const inquiryId = promotion?.inquiryId ?? null;
-  const [rows, outboxes, watches] = await Promise.all([
+  const [rows, unclassifiedGroups, outboxes, watches] = await Promise.all([
     db.inquiryMessage.findMany({
       where: {
         lineUser: { linkedCustomerId: customerId },
@@ -40,6 +41,26 @@ export async function getRepairLineChat(db: RepairLineChatDb, repairId: number) 
         postIntakeRouting: { select: { customerId: true, repairLinks: { where: { repairId, customerId }, select: { repairId: true } } } },
       },
     }),
+    // Received time is the event time; keep null timestamps in a bounded fallback partition.
+    Promise.all([true, false].map((hasReceivedAt) => db.inquiryMessage.findMany({
+      where: {
+        direction: "INBOUND",
+        lineUser: { linkedCustomerId: customerId },
+        inquiry: { lineUser: { linkedCustomerId: customerId } },
+        NOT: [
+          { classification: { is: { repairLinks: { some: {} } } } },
+          { postIntakeRouting: { is: { repairLinks: { some: {} } } } },
+        ],
+        receivedAt: hasReceivedAt ? { not: null } : null,
+      },
+      orderBy: hasReceivedAt ? [{ receivedAt: "desc" }, { id: "desc" }] : [{ createdAt: "desc" }, { id: "desc" }],
+      take: UNCLASSIFIED_LIMIT + 1,
+      select: {
+        id: true, inquiryId: true, lineUserId: true, inquiry: { select: { lineUserId: true } },
+        direction: true, messageType: true, body: true, receivedAt: true, createdAt: true,
+        files: { orderBy: { id: "asc" }, select: { id: true, mimeType: true, width: true, height: true, uploadStatus: true } },
+      },
+    }))),
     promotion?.inquiry.lineUser.linkedCustomerId === customerId ? db.lineManagerSendOutbox.findMany({
       where: { inquiryId: promotion.inquiryId, sourceRepairId: repairId, status: { notIn: ["CONFIRMED", "CANCELLED"] } }, orderBy: { id: "desc" },
       take: PENDING_OUTBOX_LIMIT,
@@ -68,6 +89,14 @@ export async function getRepairLineChat(db: RepairLineChatDb, repairId: number) 
     const bt = (b.receivedAt ?? b.sentAt ?? b.createdAt).getTime();
     return at - bt || a.id - b.id;
   });
+  const unclassifiedRows = unclassifiedGroups.flat()
+    .filter((row) => row.direction === "INBOUND" && row.lineUserId === row.inquiry.lineUserId)
+    .sort((a, b) => (b.receivedAt ?? b.createdAt).getTime() - (a.receivedAt ?? a.createdAt).getTime() || b.id - a.id);
+  const unclassifiedMessages = unclassifiedRows.slice(0, UNCLASSIFIED_LIMIT).map((row) => ({
+    id: row.id, inquiryId: row.inquiryId, messageType: row.messageType, body: row.body,
+    receivedAt: row.receivedAt, createdAt: row.createdAt,
+    files: row.files.map((file) => ({ id: file.id, mimeType: file.mimeType, width: file.width, height: file.height, uploadStatus: file.uploadStatus })),
+  }));
   return {
     available: Boolean(promotion || messages.length), customerId, sourceInquiryId: inquiryId, promotedAt: promotion?.promotedAt ?? null,
     originAiSummary: promotion?.inquiry.conversationSummary?.trim() ? {
@@ -81,6 +110,8 @@ export async function getRepairLineChat(db: RepairLineChatDb, repairId: number) 
     sendAvailable: Boolean(promotion?.inquiry.lineUser.lineManagerChat),
     mappingVerifiedAt: promotion?.inquiry.lineUser.lineManagerChat?.verifiedAt ?? null,
     messages,
+    unclassifiedMessages,
+    hasEarlierUnclassifiedMessages: unclassifiedGroups.some((group) => group.length > UNCLASSIFIED_LIMIT) || unclassifiedRows.length > UNCLASSIFIED_LIMIT,
     pendingOutboxes: outboxes.filter((row) => row.sourceRepairId === repairId)
       .sort((a, b) => a.approvedAt.getTime() - b.approvedAt.getTime() || a.id - b.id)
       .map((row) => ({ id: row.id, text: row.text, status: row.status, approvedAt: row.approvedAt, createdAt: row.createdAt, relatedToCurrentRepair: true, relatedRepairIds: [repairId] })),

@@ -7,11 +7,12 @@ const uuid = "123e4567-e89b-42d3-a456-426614174000";
 const now = new Date("2026-09-24T01:00:00Z");
 const origin = { id: 5, inquiryId: 7, promotedRepairId: 10, promotedAt: now, inquiry: { status: "CLOSED", conversationSummary: "Origin inquiry summary", firstReceivedAt: new Date("2026-09-20T01:00:00Z"), lastReceivedAt: now, analyses: [{ completedAt: new Date("2026-09-23T12:00:00Z"), createdAt: new Date("2026-09-23T11:59:00Z") }], lineUser: { linkedCustomerId: 1, lineManagerChat: { id: 30, verifiedAt: now, managerBotId: "secret-bot" } } } };
 
-function message(id: number, inquiryId: number, oldRepairIds: number[], directRepairIds: number[], options: { lineUserId?: number; inquiryLineUserId?: number; routingCustomerId?: number } = {}) {
+function message(id: number, inquiryId: number, oldRepairIds: number[], directRepairIds: number[], options: { lineUserId?: number; inquiryLineUserId?: number; routingCustomerId?: number; lineCustomerId?: number; inquiryCustomerId?: number; direction?: "INBOUND" | "OUTBOUND"; receivedAt?: Date | null } = {}) {
   return {
     id, inquiryId, lineUserId: options.lineUserId ?? 2, inquiry: { lineUserId: options.inquiryLineUserId ?? 2 },
-    direction: "INBOUND", messageType: id === 4 || id === 9 ? "IMAGE" : "TEXT", body: `body ${id}`,
-    receivedAt: new Date(now.getTime() + id * 1000), sentAt: null, createdAt: now, status: "received",
+    lineCustomerId: options.lineCustomerId ?? 1, inquiryCustomerId: options.inquiryCustomerId ?? 1,
+    direction: options.direction ?? "INBOUND", messageType: id === 4 || id === 9 ? "IMAGE" : "TEXT", body: `body ${id}`,
+    receivedAt: options.receivedAt === undefined ? new Date(now.getTime() + id * 1000) : options.receivedAt, sentAt: null, createdAt: now, status: "received",
     externalMessageId: "secret-external",
     files: id === 4 || id === 9 ? [{ id: id === 4 ? 70 : 71, mimeType: "image/png", width: 10, height: 10, uploadStatus: "STORED", objectKey: "secret-object" }] : [],
     classification: oldRepairIds.length ? { scope: "WATCHES", source: "MANUAL", confidence: null, confirmedAt: now, watchLinks: [{ inquiryWatchId: 5 }], repairLinks: oldRepairIds.map((repairId) => ({ repairId })) } : null,
@@ -23,7 +24,15 @@ function fakeDb(rows: ReturnType<typeof message>[], promotion: typeof origin | n
   const queries: any = {};
   const db: any = {
     repair: { findUnique: async (query: any) => { queries.repair = query; return { id: 10, customerId: 1, inquiryWatchPromotion: promotion }; } },
-    inquiryMessage: { findMany: async (query: any) => { queries.messages = query; return rows; } },
+    inquiryMessage: { findMany: async (query: any) => {
+      if (!query.where.NOT) { queries.messages = query; return rows; }
+      (queries.unclassified ??= []).push(query);
+      return rows.filter((row) => row.lineCustomerId === query.where.lineUser.linkedCustomerId && row.inquiryCustomerId === query.where.inquiry.lineUser.linkedCustomerId &&
+        row.direction === "INBOUND" && (row.receivedAt !== null) === (query.where.receivedAt !== null) &&
+        !row.classification?.repairLinks.length && !row.postIntakeRouting?.repairLinks.length)
+        .sort((a, b) => (b.receivedAt ?? b.createdAt).getTime() - (a.receivedAt ?? a.createdAt).getTime() || b.id - a.id)
+        .slice(0, query.take);
+    } },
     lineManagerSendOutbox: { findMany: async (query: any) => { queries.outboxes = query; return [
       { id: 1, text: "pending", status: "APPROVED", approvedAt: now, createdAt: now, sourceRepairId: 10, sendId: "secret-send" },
       { id: 2, text: "other Repair", status: "APPROVED", approvedAt: now, createdAt: now, sourceRepairId: 11 },
@@ -55,6 +64,8 @@ test("Repair projection combines old and cross-Inquiry direct links with custome
   ]);
   assert.equal(queries.messages.take, 201);
   assert.deepEqual(payload.messages.map((item) => [item.id, item.inquiryId, item.editable]), [[1, 8, false], [4, 7, true], [9, 8, false]]);
+  assert.deepEqual(payload.unclassifiedMessages.map((item) => item.id), [7]);
+  assert.equal(payload.sendAvailable, true);
   assert.equal(payload.messages[1].files[0].id, 70);
   assert.equal(payload.messages[2].files[0].id, 71);
   assert.equal(payload.messages[2].classification, null);
@@ -153,4 +164,82 @@ test("Repair history keeps the latest 200 linked messages in deterministic chron
   assert.equal(payload.messages[0].id, 2);
   assert.equal(payload.messages[199].id, 201);
   assert.equal(payload.hasEarlierMessages, true);
+});
+
+test("unclassified inbound is customer scoped, excludes every Repair link, and does not change reply eligibility", async () => {
+  const rows = [
+    message(12, 8, [], [], { lineUserId: 3, inquiryLineUserId: 3 }),
+    message(11, 8, [], [], { lineCustomerId: 2 }),
+    message(10, 8, [], [], { inquiryCustomerId: 2 }),
+    message(9, 8, [], [], { inquiryLineUserId: 3 }),
+    message(8, 8, [], [11]),
+    message(7, 8, [11], []),
+    message(6, 8, [10], []),
+    message(5, 8, [], [10]),
+    message(4, 8, [], [], { direction: "OUTBOUND" }),
+    message(3, 8, [], [], { routingCustomerId: 1 }),
+    { ...message(2, 8, [], []), classification: { scope: "UNASSIGNED", source: "MANUAL", confidence: null, confirmedAt: now, watchLinks: [], repairLinks: [] } },
+    message(1, 8, [], []),
+  ];
+  const { db, queries } = fakeDb(rows, null);
+  const payload = await getRepairLineChat(db, 10);
+  assert.equal(queries.repair.where.id, 10);
+  assert.equal(queries.unclassified.length, 2);
+  for (const query of queries.unclassified) {
+    assert.equal(query.where.direction, "INBOUND");
+    assert.equal(query.where.lineUser.linkedCustomerId, 1);
+    assert.equal(query.where.inquiry.lineUser.linkedCustomerId, 1);
+    assert.deepEqual(query.where.NOT, [
+      { classification: { is: { repairLinks: { some: {} } } } },
+      { postIntakeRouting: { is: { repairLinks: { some: {} } } } },
+    ]);
+    assert.equal(query.take, 51);
+  }
+  assert.deepEqual(payload.unclassifiedMessages.map((item) => item.id), [12, 3, 2, 1]);
+  assert.deepEqual(payload.messages.map((item) => item.id), [5]);
+  assert.equal(payload.available, true);
+  assert.equal(payload.sendAvailable, false);
+  assert.equal(payload.sourceInquiryId, null);
+  assert.deepEqual(payload.pendingOutboxes, []);
+  assert.equal("relatedRepairIds" in payload.unclassifiedMessages[0], false);
+  assert.equal("editable" in payload.unclassifiedMessages[0], false);
+  await assert.rejects(createRepairLineReply(db, 10, { text: "hello", idempotencyKey: uuid }), InquiryLineChatUnavailableError);
+});
+
+test("unclassified messages display without a promotion or related rows, with image metadata and no send eligibility", async () => {
+  const { db } = fakeDb([message(9, 8, [], [])], null);
+  const payload = toBrowserRepairLineChat(await getRepairLineChat(db, 10));
+  assert.equal(payload.available, false);
+  assert.equal(payload.sendAvailable, false);
+  assert.deepEqual(payload.messages, []);
+  assert.deepEqual(payload.unclassifiedMessages.map((item) => item.id), [9]);
+  assert.deepEqual(payload.unclassifiedMessages[0].files, [{ id: 71, mimeType: "image/png", width: 10, height: 10, uploadStatus: "STORED" }]);
+  for (const forbidden of ["secret-external", "secret-object", "secret-bot", "relatedRepairIds", "managerBotId", "objectKey", "sendId"]) {
+    assert.equal(JSON.stringify(payload.unclassifiedMessages).includes(forbidden), false, forbidden);
+  }
+});
+
+test("unclassified query returns only the latest 50 by event time, newest first", async () => {
+  const rows = Array.from({ length: 51 }, (_, index) => message(index + 1, 8, [], [], { receivedAt: new Date(now.getTime() + (51 - index) * 1000) }));
+  const { db } = fakeDb(rows, null);
+  const payload = await getRepairLineChat(db, 10);
+  assert.equal(payload.unclassifiedMessages.length, 50);
+  assert.equal(payload.unclassifiedMessages[0].id, 1);
+  assert.equal(payload.unclassifiedMessages[49].id, 50);
+  assert.equal(payload.hasEarlierUnclassifiedMessages, true);
+});
+
+test("empty unclassified result stays empty", async () => {
+  const { db } = fakeDb([], null);
+  const payload = await getRepairLineChat(db, 10);
+  assert.deepEqual(payload.unclassifiedMessages, []);
+  assert.equal(payload.hasEarlierUnclassifiedMessages, false);
+});
+
+test("null received time uses a bounded created-time fallback", async () => {
+  const { db, queries } = fakeDb([message(1, 8, [], [], { receivedAt: null }), message(2, 8, [], [])], null);
+  const payload = await getRepairLineChat(db, 10);
+  assert.deepEqual(payload.unclassifiedMessages.map((item) => item.id), [2, 1]);
+  assert.deepEqual(queries.unclassified[1].orderBy, [{ createdAt: "desc" }, { id: "desc" }]);
+  assert.equal(payload.hasEarlierUnclassifiedMessages, false);
 });
