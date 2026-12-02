@@ -27,6 +27,7 @@ import {
 } from "@/lib/repair-photo-sharing";
 import { enforceRepairPhotoPostingOptOut } from "@/lib/repair-photo-posting-opt-out";
 import { getRepairStatusTransition } from "@/lib/repair-status-transition";
+import { matchesExpectedEstimateItemIds } from "@/lib/repair-estimate-save-guard";
 import { assertGenericRepairPatchAllowed, assertManualRepairStatusTransition, assertRepairStatus, correctManualStatusDate, ManualStatusValidationError, parseManualDate, persistManualRepairStatus } from "@/lib/repair-manual-status";
 
 function normalizeCustomerType(value?: string | null): "business" | "individual" | null {
@@ -63,17 +64,26 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
             if (!repairRecord) {
                 throw new Error("修琁E��録が見つかりません");
             }
+            if (body.expectedStatus !== undefined && body.expectedStatus !== repairRecord.status) {
+                throw new Error("REPAIR_STATUS_CONFLICT");
+            }
             assertGenericRepairPatchAllowed(repairRecord.status);
             if (body.estimate?.items && await tx.estimateOptionApproval.findUnique({ where: { repairId: id }, select: { id: true } })) {
                 throw new Error("選択承認済みの見積明細は変更できません。改訂手続きが必要です。");
             }
             const [sourceCustomer, savedEstimate] = await Promise.all([
                 tx.customer.findUniqueOrThrow({ where: { id: repairRecord.customerId }, select: { type: true, prefix: true, companyName: true, pricingTaxMode: true } }),
-                tx.estimate.findUnique({ where: { repairId: id }, select: { pricingTaxMode: true } }),
+                tx.estimate.findUnique({ where: { repairId: id }, select: { pricingTaxMode: true, items: { select: { id: true }, orderBy: { id: "asc" } } } }),
             ]);
             const wasContactQuoteCustomer = isTargetEstimateCustomer(sourceCustomer, TARGET_COMPANY_NAME_PART);
             const pricingTaxMode = savedEstimate?.pricingTaxMode === "INCLUSIVE"
                 ? "INCLUSIVE" : savedEstimate ? "EXCLUSIVE" : effectivePricingTaxMode(sourceCustomer);
+            if (body.expectedEstimateItemIds !== undefined || body.estimate?.items !== undefined) {
+                const actualIds = savedEstimate?.items.map((item) => item.id) ?? [];
+                if (!matchesExpectedEstimateItemIds(body.expectedEstimateItemIds, actualIds)) {
+                    throw new Error("ESTIMATE_ITEMS_CONFLICT");
+                }
+            }
 
             // Capture this Repair's persisted PART links before the replacement deletes them.
             const persistedPartLinks = new Map((await tx.repairLineItem.findMany({
@@ -220,7 +230,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
             }
 
             // 3. Update Repair Fields
-            const hasEstimateItems = Array.isArray(body.estimate?.items) && body.estimate.items.length > 0;
+            const hasEstimateItems = Array.isArray(body.estimate?.items)
+                ? body.estimate.items.length > 0 : (savedEstimate?.items.length ?? 0) > 0;
             const requestedStatus = body.status ?? repairRecord.status;
             const dbStatus = requestedStatus === "受付" && hasEstimateItems && repairRecord.status !== "送付待ち"
                 ? "見積中"
@@ -549,14 +560,22 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
                 updatedRepair = await tx.repair.findUniqueOrThrow({ where: { id } });
             }
 
-            return updatedRepair;
+            return { repair: updatedRepair, estimateItemIds: (await tx.estimateItem.findMany({
+                where: { estimate: { repairId: id } }, select: { id: true }, orderBy: { id: "asc" },
+            })).map((item) => item.id) };
         }, {
             maxWait: 5000,
             timeout: 20000,
         });
 
-        return NextResponse.json({ success: true, repair: result });
+        return NextResponse.json({ success: true, ...result });
     } catch (error: any) {
+        if (error?.message === "REPAIR_STATUS_CONFLICT") {
+            return NextResponse.json({ error: "ステータスが他の画面で更新されました。再読込してから保存してください。" }, { status: 409 });
+        }
+        if (error?.message === "ESTIMATE_ITEMS_CONFLICT") {
+            return NextResponse.json({ error: "見積明細が他の画面で更新されました。再読込してから保存してください。" }, { status: 409 });
+        }
         if (error?.message === "CUSTOMER_NOTE_CONFLICT") {
             return NextResponse.json({ error: "お客様連絡が他の画面で更新されました。再読込してから保存してください。" }, { status: 409 });
         }

@@ -75,6 +75,42 @@ test("same-status reception correction keeps approval pending and older history 
   assert.equal(logs[1].changedBy, 42);
 });
 
+test("reentering approval wait applies the selected old date only to the new cycle", async () => {
+  const repair = { id: 38, status: "見積中" };
+  const logs = [
+    { id: 1, status: "承認待ち", changedAt: parseManualDate("2026-12-01"), changedBy: null as number | null },
+    { id: 2, status: "見積中", changedAt: parseManualDate("2026-12-02"), changedBy: null as number | null },
+  ];
+  const tx = {
+    repair: {
+      findUniqueOrThrow: async () => ({ ...repair }),
+      update: async ({ data }: { data: { status: string } }) => Object.assign(repair, data),
+    },
+    repairStatusLog: {
+      findFirst: async ({ where }: { where: { status?: string | { not: { startsWith: string } } } }) =>
+        [...logs].reverse().find((log) => typeof where.status === "string" ? log.status === where.status
+          : where.status ? !log.status.startsWith(where.status.not.startsWith) : true) ?? null,
+      create: async ({ data }: { data: { status: string } }) => {
+        const log = { id: logs.length + 1, status: data.status, changedAt: new Date(), changedBy: null };
+        logs.push(log);
+        return log;
+      },
+      updateMany: async ({ where, data }: { where: { id: { gt: number } }; data: { changedBy: number } }) => {
+        logs.filter((log) => log.id > where.id.gt).forEach((log) => { log.changedBy = data.changedBy; });
+      },
+      update: async ({ where, data }: { where: { id: number }; data: { changedAt: Date; changedBy: number } }) =>
+        Object.assign(logs.find((log) => log.id === where.id)!, data),
+    },
+  };
+  const selected = parseManualDate("2026-12-01");
+  const reconcile = async () => ({ status: repair.status, activeOrderStatuses: [], allRequiredPartsAllocated: true, skippedForLegacy: true });
+  await persistManualRepairStatus(tx as never, 38, "承認待ち", 42, selected, reconcile as never);
+  assert.equal(logs.length, 3);
+  assert.equal(logs[0].changedBy, null);
+  assert.equal(logs[2].changedAt.toISOString(), selected.toISOString());
+  assert.equal(logs[2].changedBy, 42);
+});
+
 test("normalized parts status keeps its own date and audits reconciliation-created log", async () => {
   const repair = { id: 9, status: "見積中", approvalStatus: "pending", partsAllocationLegacy: false, customer: { type: "business" } };
   const logs = [{ id: 1, repairId: 9, status: "見積中", changedAt: new Date("2026-10-01T00:00:00Z"), changedBy: null as number | null }];

@@ -35,6 +35,7 @@ import { createEstimateItemFromPart } from "@/lib/estimate-item";
 import { getNewItemClassification, type AddItemCategory } from "@/lib/repair-entry-item-classification";
 import { canApplyPartsOrderStatus, getRepairStatusFromActiveOrderStatuses } from "@/lib/repair-parts-status";
 import { getRepairStatusForSave, getStatusDateUpdates } from "@/lib/repair-status-transition";
+import { estimateHydrationAction, sameEstimateItemIds } from "@/lib/repair-estimate-save-guard";
 import { canSelectRepairStatusStep, shouldSelectStatusStepOnDateChange } from "@/lib/repair-status-step-selection";
 import { hasUnsavedApprovalDraft } from "@/lib/repair-approval-draft";
 import { parseReopenEvent } from "@/lib/repair-reopen-event";
@@ -595,6 +596,7 @@ function getServerStateSyncKey(initialData: any): string {
         status: initialData?.status ?? null,
         statusLog: Object.entries(initialData?.statusLog ?? {})
             .sort(([left], [right]) => left.localeCompare(right)),
+        estimateItemIds: (initialData?.estimate?.items ?? []).map((item: { id: number }) => item.id),
         orderRequests: (initialData?.orderRequests ?? [])
             .map((order: any) => ({
                 id: order.id ?? null,
@@ -649,6 +651,7 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
     const [status, setStatus] = useState<string>(initialData?.status || "受付");
     const [persistedStatus, setPersistedStatus] = useState<string>(initialData?.status || "受付");
     const [statusLog, setStatusLog] = useState<Record<string, string>>(initialData?.statusLog ?? {});
+    const savedStatusLogRef = useRef<Record<string, string>>(initialData?.statusLog ?? {});
     const [approvalAt, setApprovalAt] = useState(() => initialData?.approvalDate
         ? new Date(new Date(initialData.approvalDate).getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 16)
         : "");
@@ -726,9 +729,9 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
         sourceAreaSnapshot?: string | null;
     }
     type OrderListItem = { id?: number; partId: number; quantity: number; status: 'pending' | 'ordered' | 'received' | 'assigned' };
-    const [lineItems, setLineItems] = useState<LineItem[]>(() => {
-        if (!initialData?.estimate?.items) return [];
-        return initialData.estimate.items.map((i: any) => (
+    const hydrateLineItems = (data: any): LineItem[] => {
+        if (!data?.estimate?.items) return [];
+        return data.estimate.items.map((i: any) => (
             i.type === 'labor'
                 ? {
                     id: String(i.id),
@@ -772,7 +775,8 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
                     actionNameSnapshot: i.actionNameSnapshot ?? null,
                 }) as LineItem
         ));
-    });
+    };
+    const [lineItems, setLineItems] = useState<LineItem[]>(() => hydrateLineItems(initialData));
     const [orderList, setOrderList] = useState<OrderListItem[]>(() =>
         (initialData?.orderRequests ?? []).map((order: any) => ({
             id: order.id,
@@ -787,13 +791,39 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
     useEffect(() => {
         const serverStatus = initialData?.status;
         if (!initialData?.id || typeof serverStatus !== 'string') return;
+        const incomingIds = (initialData.estimate?.items ?? []).map((item: { id: number }) => item.id).sort((a: number, b: number) => a - b);
+        const hydration = estimateHydrationAction({
+            awaitingIds: awaitingEstimateItemIdsRef.current,
+            incomingIds,
+            baselineIds: savedEstimateItemIdsRef.current,
+            pendingSave: pendingEstimateHydrationRef.current,
+            draftDirty: estimateInputKey !== savedEstimateInputKeyRef.current,
+        });
+        if (hydration === "wait") return;
+        if (hydration === "conflict") {
+            estimateHydrationConflictRef.current = true;
+            return;
+        }
+        if (hydration === "hydrate") {
+            const hydrated = hydrateLineItems(initialData);
+            setLineItems(hydrated);
+            savedEstimateInputKeyRef.current = JSON.stringify({ ...JSON.parse(estimateInputKey), lineItems: hydrated });
+            savedEstimateItemIdsRef.current = incomingIds;
+            pendingEstimateHydrationRef.current = false;
+        }
+        awaitingEstimateItemIdsRef.current = null;
         if (lastSyncedServerStateKeyRef.current === serverStateSyncKey) return;
-
         lastSyncedServerStateKeyRef.current = serverStateSyncKey;
-        setStatus(serverStatus);
+        setStatus(current => current === persistedStatus ? serverStatus : current);
         setPersistedStatus(serverStatus);
-        setStatusLog(initialData.statusLog ?? {});
-        approvalDraftBaselineRef.current = null;
+        const previousSavedStatusLog = savedStatusLogRef.current;
+        setStatusLog(current => JSON.stringify(current) === JSON.stringify(previousSavedStatusLog)
+            ? initialData.statusLog ?? {} : current);
+        savedStatusLogRef.current = initialData.statusLog ?? {};
+        if (!hasUnsavedApprovalDraft(approvalDraftBaselineRef.current ?? "", approvalDraftSnapshot) &&
+            (hydration === "hydrate" || estimateInputKey === savedEstimateInputKeyRef.current)) {
+            approvalDraftBaselineRef.current = null;
+        }
         setApprovalStatus(initialData.approvalStatus ?? "pending");
         setApprovalAt(initialData.approvalDate
             ? new Date(new Date(initialData.approvalDate).getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 16)
@@ -1261,6 +1291,20 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
     // --- 4. PHOTOS ---
     const [photos, setPhotos] = useState<any[]>(initialData?.photos || []);
     const [photoPostingOptOut, setPhotoPostingOptOut] = useState(Boolean(initialData?.photoPostingOptOut));
+    // Keep the estimate input baseline independent of status, notes, and photos.
+    // Context changes must still run the normal estimate validation/synchronization path.
+    const estimateInputKey = JSON.stringify({
+        lineItems, pricingTaxMode, customerId, customerTypeSelection, customerName, customerPrefix,
+        timepieceType, brand, model, refName, caseRefName, caliber, serial,
+        movementMaker, movementCaliber, baseMovementMaker, baseMovementCaliber,
+    });
+    const savedEstimateInputKeyRef = useRef(estimateInputKey);
+    const pendingEstimateHydrationRef = useRef(false);
+    const estimateHydrationConflictRef = useRef(false);
+    const awaitingEstimateItemIdsRef = useRef<number[] | null>(null);
+    const savedEstimateItemIdsRef = useRef<number[]>(
+        (initialData?.estimate?.items ?? []).map((item: { id: number }) => item.id).sort((a: number, b: number) => a - b)
+    );
     const [isUpdatingPhotoPostingOptOut, setIsUpdatingPhotoPostingOptOut] = useState(false);
     const [newPhotoCategory, setNewPhotoCategory] = useState("FRONT");
     const [photoSettingsOpen, setPhotoSettingsOpen] = useState(false);
@@ -2112,7 +2156,9 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
             alert("承認を得た日時を入力してください。");
             return;
         }
-        if (hasUnsavedApprovalDraft(approvalDraftBaselineRef.current ?? "", approvalDraftSnapshot)) {
+        if (pendingEstimateHydrationRef.current || estimateHydrationConflictRef.current ||
+            estimateInputKey !== savedEstimateInputKeyRef.current ||
+            hasUnsavedApprovalDraft(approvalDraftBaselineRef.current ?? "", approvalDraftSnapshot)) {
             alert("未保存の案件・見積変更があります。先に保存してから承認を記録してください。");
             return;
         }
@@ -2172,6 +2218,10 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
 
     const handleSave = async () => {
         if (isReadOnly) return;
+        if (pendingEstimateHydrationRef.current || estimateHydrationConflictRef.current) {
+            alert("見積明細の保存結果を画面に反映できません。編集内容を控え、画面を再読込してから保存してください。");
+            return;
+        }
         if (["修理不可返却", "キャンセル返却"].includes(persistedStatus)) {
             if (!initialData?.id) return;
             if (status !== "納品済み") {
@@ -2212,7 +2262,8 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
             const hasEstimateItems = lineItems.length > 0;
             const nextStatus = getRepairStatusForSave(persistedStatus, status, hasEstimateItems);
             const nextStatusLog = { ...statusLog };
-            const statusDateUpdates = getStatusDateUpdates(statusLog, initialData?.statusLog ?? {}, nextStatus);
+            const statusDateUpdates = getStatusDateUpdates(statusLog, savedStatusLogRef.current, nextStatus, persistedStatus);
+            const estimateChanged = mode === 'create' || estimateInputKey !== savedEstimateInputKeyRef.current;
             if (hasEstimateItems && (nextStatus === "見積中" || status === "見積中")) {
                 if (!nextStatusLog["受付"]) {
                     nextStatusLog["受付"] = initialData?.createdAt
@@ -2257,7 +2308,7 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
                     endUserName
                 },
                 originalCustomerNote: originalCustomerNoteRef.current,
-                estimate: {
+                estimate: estimateChanged ? {
                     items: lineItems.map(i => ({
                         type: i.category.includes('part') ? 'part' : 'labor',
                         category: i.category,
@@ -2288,8 +2339,10 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
                         targetPartNameSnapshot: i.targetPartNameSnapshot ?? null,
                         actionNameSnapshot: i.actionNameSnapshot ?? null,
                     }))
-                },
+                } : undefined,
+                expectedEstimateItemIds: mode === 'create' ? undefined : savedEstimateItemIdsRef.current,
                 status: nextStatus,
+                expectedStatus: mode === 'create' ? undefined : persistedStatus,
                 statusLog: nextStatusLog,
                 statusDateUpdates: mode === 'create' ? undefined : statusDateUpdates,
                 explicitOrderPartsMasterIds: mode === 'create'
@@ -2327,12 +2380,23 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
                 }
                 setStatus(savedStatus);
                 setPersistedStatus(savedStatus);
-                setStatusLog({
-                    ...(initialData?.statusLog ?? {}),
+                savedEstimateInputKeyRef.current = estimateInputKey;
+                if (Array.isArray(json.estimateItemIds)) {
+                    const nextIds = json.estimateItemIds as number[];
+                    const needsHydration = (estimateChanged && nextIds.length > 0) ||
+                        !sameEstimateItemIds(nextIds, savedEstimateItemIdsRef.current);
+                    pendingEstimateHydrationRef.current = needsHydration;
+                    awaitingEstimateItemIdsRef.current = needsHydration ? nextIds : null;
+                    savedEstimateItemIdsRef.current = nextIds;
+                }
+                const savedStatusLog = {
+                    ...savedStatusLogRef.current,
                     ...Object.fromEntries(Object.entries(statusDateUpdates).filter(([key]) =>
                         key !== nextStatus || savedStatus === nextStatus
                     )),
-                });
+                };
+                savedStatusLogRef.current = savedStatusLog;
+                setStatusLog(savedStatusLog);
                 approvalDraftBaselineRef.current = null;
                 if (mode === 'view') setIsEditingEnabled(false);
                 router.refresh();

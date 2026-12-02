@@ -23,6 +23,17 @@ test("saved reception correction and a newly selected final status retain their 
     });
 });
 
+test("reentered approval wait retains a manually selected date equal to older history", () => {
+    const saved = { "受付": "2026/11/30", "承認待ち": "2026/12/1", "作業中": "2026/12/2" };
+    const draft = { ...saved, "承認待ち": "2026/12/1", "作業中": "2026/12/3", "作業完了": "2026/12/4" };
+    assert.deepEqual(getStatusDateUpdates(draft, saved, "承認待ち", "見積中"), {
+        "承認待ち": "2026/12/1", "作業中": "2026/12/3",
+    });
+    assert.deepEqual(getStatusDateUpdates(draft, saved, "承認待ち", "承認待ち"), {
+        "作業中": "2026/12/3",
+    });
+});
+
 test("date updates follow the requested final status after save normalization", () => {
     const saved = { "受付": "2026/10/1" };
     const requested = getRepairStatusForSave("受付", "受付", true);

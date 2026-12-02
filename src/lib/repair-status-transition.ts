@@ -6,11 +6,12 @@ export function getStatusDateUpdates(
     draftStatusLog: Record<string, string>,
     savedStatusLog: Record<string, string>,
     requestedStatus: string,
+    persistedStatus: string = requestedStatus,
 ): Record<string, string> {
     return Object.fromEntries(
         Object.entries(draftStatusLog).filter(([status, date]) =>
             date && (status === requestedStatus || Object.hasOwn(savedStatusLog, status))
-            && date !== savedStatusLog[status]
+            && (date !== savedStatusLog[status] || (status === requestedStatus && requestedStatus !== persistedStatus))
         ),
     );
 }
