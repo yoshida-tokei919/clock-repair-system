@@ -140,9 +140,13 @@ async function writePostIntakeRouting(
   confidence: InquiryAiConfidence | null,
   evidence: string | null,
   now: Date,
+  guard?: (tx: Prisma.TransactionClient) => Promise<void>,
 ) {
   postIntakeRoutingId(customerId);
   postIntakeRoutingId(messageId);
+  // A transaction-wide snapshot taken before the advisory lock can hide a
+  // legacy manual classification committed while the lock was being acquired.
+  const options = guard ? { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted } : undefined;
   return db.$transaction(async (tx) => {
     const initial = await tx.inquiryMessage.findUnique({ where: { id: messageId }, select: { lineUserId: true } });
     if (!initial) throw new PostIntakeRoutingNotFoundError("Message not found");
@@ -160,6 +164,7 @@ async function writePostIntakeRouting(
       select: { id: true },
     });
     if (!message) throw new PostIntakeRoutingNotFoundError("Message not owned by customer");
+    if (guard) await guard(tx);
 
     const existing = await tx.inquiryMessagePostIntakeRouting.findUnique({
       where: { inquiryMessageId: messageId }, select: { id: true, customerId: true, source: true },
@@ -210,7 +215,7 @@ async function writePostIntakeRouting(
       }
     }
     return { status: "saved" as const };
-  });
+  }, options);
 }
 
 export async function upsertManualPostIntakeRouting(
@@ -225,7 +230,8 @@ export async function upsertManualPostIntakeRouting(
 // Server-only entry point for Task206G. No endpoint or automatic classifier is added here.
 export async function upsertAiPostIntakeRouting(
   db: PostIntakeRoutingDb, customerId: number, messageId: number, body: unknown,
+  guard?: (tx: Prisma.TransactionClient) => Promise<void>,
 ) {
   const input = parseAiPostIntakeRouting(body);
-  return writePostIntakeRouting(db, customerId, messageId, input, "AI", input.confidence, input.evidence, new Date());
+  return writePostIntakeRouting(db, customerId, messageId, input, "AI", input.confidence, input.evidence, new Date(), guard);
 }
