@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { calculateTaxableAmounts, assertYen } from "@/lib/pricing-tax";
 import { replaceRepairLineItems } from "@/lib/repair-line-items";
 import { persistManualRepairStatus } from "@/lib/repair-manual-status";
+import { capturePreReturnEstimate, RETURN_BINDING_PREFIX } from "@/lib/repair-return-snapshot";
 
 export type RepairReturnOutcome = "修理不可返却" | "キャンセル返却";
 
@@ -43,6 +44,8 @@ export async function applyRepairReturn(
   const mode = repair.estimate?.pricingTaxMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE";
   const lineSum = assertYen(input.charge + input.shipping);
   const totals = calculateTaxableAmounts(lineSum, mode);
+  // A legacy or changed PDF simply leaves this return ineligible for restoration.
+  const snapshotLogId = await capturePreReturnEstimate(tx, repairId);
   const estimate = await tx.estimate.upsert({
     where: { repairId },
     create: { repairId, pricingTaxMode: mode, technicalFee: input.charge, partsTotal: 0, mechanicCost: 0, discountAmount: 0, shipping: 0, taxAmount: totals.taxAmount, totalAmount: totals.totalAmount },
@@ -55,7 +58,14 @@ export async function applyRepairReturn(
     b2bDisplayNameSnapshot: line.name, b2cDisplayNameSnapshot: line.name,
     quantity: 1, unitPrice: line.amount, sortOrder, showPriceB2b: true, showPriceB2c: true,
   })), tx);
+  const priorReturnLog = await tx.repairStatusLog.findFirst({ where: { repairId,
+    status: { in: ["修理不可返却", "キャンセル返却"] } }, orderBy: { id: "desc" }, select: { id: true } });
   const status = await persist(tx, repairId, input.outcome, actorId, undefined, undefined, { allowReturnStatus: true });
   if (status.repair.status !== input.outcome) throw new Error("返却ステータスの確定に失敗しました。");
+  const returnLog = await tx.repairStatusLog.findFirst({ where: { repairId, status: input.outcome },
+    orderBy: { id: "desc" }, select: { id: true } });
+  if (!returnLog || returnLog.id <= (priorReturnLog?.id ?? 0)) throw new Error("返却履歴を確認できません。処理をやり直してください。");
+  await tx.repairStatusLog.create({ data: { repairId,
+    status: `${RETURN_BINDING_PREFIX}${returnLog.id}:${snapshotLogId ?? 0}`, changedBy: actorId } });
   return { repair: status.repair, estimate, totals };
 }

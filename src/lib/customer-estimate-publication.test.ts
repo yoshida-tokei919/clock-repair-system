@@ -40,6 +40,24 @@ test("operator edits and old PDFs keep only the stored PDF accessible", () => {
   assert.equal(hasCurrentPublishedEstimate(repair), false);
 });
 
+test("archived member keeps historical PDF while its live estimate is hidden", () => {
+  const repair = repairWithPdf();
+  repair.reopenDocumentArchived = true;
+  assert.equal(hasIssuedPdf(repair), true);
+  assert.equal(hasCurrentPublishedEstimate(repair), false);
+});
+
+test("unaffected member of the same document retains live publication", () => {
+  const affected = repairWithPdf();
+  const unaffected = repairWithPdf();
+  affected.id = 1004;
+  affected.reopenDocumentArchived = true;
+  unaffected.reopenDocumentArchived = false;
+  assert.equal(hasCurrentPublishedEstimate(affected), false);
+  assert.equal(hasCurrentPublishedEstimate(unaffected), true);
+  assert.equal(hasIssuedPdf(affected), true);
+});
+
 test("approved plan shows immutable confirmed lines and gross, not later draft edits", () => {
   const repair = repairWithPdf(true);
   const commonLines = repair.estimate.items.map((line: any) => ({ ...line }));

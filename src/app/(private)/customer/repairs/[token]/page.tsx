@@ -28,6 +28,7 @@ import { CustomerEstimateOptions } from "./CustomerEstimateOptions";
 import { displayEstimateOptionContactNote, sharedEstimateExplanation } from "@/lib/estimate-option-contact-text";
 import { hasCurrentPublishedEstimate, hasIssuedPdf, publishedApprovedEstimate, type PublishedApprovedEstimate } from "@/lib/customer-estimate-publication";
 import { customerOptionLineLabel, customerOptionLineQuantity } from "@/lib/customer-option-line-label";
+import { isRepairEstimateDocumentArchived } from "@/lib/repair-reopen-approval";
 
 export const dynamic = "force-dynamic";
 
@@ -430,6 +431,10 @@ export default async function CustomerRepairPage({ params, searchParams }: PageP
     }
   }
 
+  repairs = await Promise.all(repairs.map(async repair => ({ ...repair,
+    reopenDocumentArchived: repair.estimateDocumentId != null &&
+      await isRepairEstimateDocumentArchived(prisma, repair.id, repair.estimateDocumentId),
+  })));
   const primaryRepair = repairs[0];
   const isBusiness = primaryRepair.customer.type === "business";
   const commentTarget = isBusiness ? visibleCustomerCommentTarget((await searchParams).comment, repairs) : null;

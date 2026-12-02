@@ -1,49 +1,35 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { parseReopenEvent, REOPEN_EVENT_PREFIX, type ReopenEvent } from "@/lib/repair-reopen-event";
+import { isRepairEstimateDocumentArchived } from "@/lib/repair-reopen-archive";
+export { encodeReopenEvent, parseReopenEvent, REOPEN_EVENT_PREFIX } from "@/lib/repair-reopen-event";
+export type { ReopenEvent } from "@/lib/repair-reopen-event";
+export { isRepairEstimateDocumentArchived } from "@/lib/repair-reopen-archive";
 
-export const REOPEN_EVENT_PREFIX = "EVENT:REOPENED:";
 export class ReopenApprovalError extends Error {}
 export class HistoricalEstimateDocumentError extends Error {}
 
-export type ReopenEvent = { boundary: number; oldDocumentId: number | null; charge: number | null;
-  shipping: number | null; tax: number | null; total: number | null; taxMode: "INCLUSIVE" | "EXCLUSIVE" | null };
-
-/** Versioned, ID-only audit payload. The numeric legacy form remains readable. */
-export function parseReopenEvent(status: string): ReopenEvent | null {
-  if (!status.startsWith(REOPEN_EVENT_PREFIX)) return null;
-  const body = status.slice(REOPEN_EVENT_PREFIX.length);
-  if (/^(0|[1-9]\d*)$/.test(body)) {
-    const boundary = Number(body);
-    return Number.isSafeInteger(boundary) ? { boundary, oldDocumentId: null, charge: null, shipping: null,
-      tax: null, total: null, taxMode: null } : null;
-  }
-  const match = /^v2:(0|[1-9]\d*):(0|[1-9]\d*):(0|[1-9]\d*):(0|[1-9]\d*):(0|[1-9]\d*):(0|[1-9]\d*):(I|E)$/.exec(body);
-  if (!match) return null;
-  const [boundary, oldDocument, charge, shipping, tax, total] = match.slice(1, 7).map(Number);
-  if ([boundary, oldDocument, charge, shipping, tax, total].some(value => !Number.isSafeInteger(value))) return null;
-  return { boundary, oldDocumentId: oldDocument || null, charge, shipping, tax, total,
-    taxMode: match[7] === "I" ? "INCLUSIVE" : "EXCLUSIVE" };
-}
-
-export function encodeReopenEvent(event: { boundary: number; oldDocumentId: number | null; charge: number;
-  shipping: number; tax: number; total: number; taxMode: "INCLUSIVE" | "EXCLUSIVE" }): string {
-  const values = [event.boundary, event.oldDocumentId ?? 0, event.charge, event.shipping, event.tax, event.total];
-  if (values.some(value => !Number.isSafeInteger(value) || value < 0)) throw new Error("再開履歴の金額または文書IDが不正です。");
-  return `${REOPEN_EVENT_PREFIX}v2:${values.join(":")}:${event.taxMode === "INCLUSIVE" ? "I" : "E"}`;
-}
-
 /** Reject regeneration of a document retained as historical by any reopened repair. */
 export async function assertEstimateDocumentNotArchived(db: PrismaClient | Prisma.TransactionClient, documentId: number) {
-  if (await isEstimateDocumentArchived(db, documentId)) {
+  if (await isEstimateDocumentRetained(db, documentId)) {
     throw new HistoricalEstimateDocumentError("再開前の見積書は履歴として保存されています。PDFを再生成できません。");
   }
 }
 
-export async function isEstimateDocumentArchived(db: PrismaClient | Prisma.TransactionClient, documentId: number) {
+async function reopenEventsForDocument(db: PrismaClient | Prisma.TransactionClient, documentId: number) {
   const events = await db.repairStatusLog.findMany({
-    where: { status: { startsWith: `${REOPEN_EVENT_PREFIX}v2:`, contains: `:${documentId}:` } },
+    where: { status: { startsWith: REOPEN_EVENT_PREFIX, contains: `:${documentId}:` } },
     select: { status: true },
   });
-  return events.some(event => parseReopenEvent(event.status)?.oldDocumentId === documentId);
+  return events.map(event => parseReopenEvent(event.status)).filter((event): event is ReopenEvent => event !== null && event.oldDocumentId === documentId);
+}
+
+export async function isEstimateDocumentRetained(db: PrismaClient | Prisma.TransactionClient, documentId: number) {
+  return (await reopenEventsForDocument(db, documentId)).length > 0;
+}
+
+export async function isEstimateDocumentArchived(db: PrismaClient | Prisma.TransactionClient, documentId: number) {
+  const events = await reopenEventsForDocument(db, documentId);
+  return events.some(event => event.mode !== "issued");
 }
 
 /** The event records the largest document ID visible while the repair was locked. */
@@ -57,9 +43,21 @@ export async function assertFreshReopenEstimate(tx: Prisma.TransactionClient, re
   });
   if (!event) return;
   const marker = parseReopenEvent(event.status);
+  if (marker?.mode === "issued" && marker.oldDocumentId != null && repair.estimateDocumentId === marker.oldDocumentId) {
+    if (await isRepairEstimateDocumentArchived(tx, repairId, marker.oldDocumentId)) {
+      throw new ReopenApprovalError("旧見積書は履歴です。新しい見積書を発行してください。");
+    }
+    const { issuedRepairMatchesSnapshot, loadBoundReturnSnapshot } = await import("@/lib/repair-return-snapshot");
+    const snapshot = marker.returnLogId ? await loadBoundReturnSnapshot(tx, repairId, marker.returnLogId) : null;
+    if (!snapshot || !(await issuedRepairMatchesSnapshot(tx, repairId, snapshot))) {
+      throw new ReopenApprovalError("復元した見積と保存済みPDFが一致しません。新しい見積書を発行してください。");
+    }
+    return;
+  }
   if (!marker || !repair.estimateDocumentId || repair.estimateDocumentId <= marker.boundary ||
       !repair.estimate || (!options.allowEmptyCommonLines && !repair.estimate.items.length) ||
-      repair.estimate.items.some(item => !item.itemName.trim() || item.quantity <= 0 || item.unitPrice < 0)) {
+      repair.estimate.items.some(item => !item.itemName.trim() || item.quantity <= 0 || item.unitPrice < 0 ||
+        item.itemName === "修理不可による返却" || item.itemName === "キャンセルによる返却" || item.itemName === "返送料")) {
     throw new ReopenApprovalError("再開後の見積明細を保存し、新しい見積書を発行してから承認してください。");
   }
   const document = await tx.estimateDocument.findUnique({
@@ -70,5 +68,9 @@ export async function assertFreshReopenEstimate(tx: Prisma.TransactionClient, re
   if (!pdf || pdf.status !== "current" || !pdf.storageKey || !pdf.hash || pdf.generatedAt <= event.changedAt ||
       repair.estimate.items.some(item => item.createdAt > pdf.generatedAt)) {
     throw new ReopenApprovalError("再開後の見積PDFを発行してから承認してください。");
+  }
+  const { issuedRepairMatchesSnapshot } = await import("@/lib/repair-return-snapshot");
+  if (!(await issuedRepairMatchesSnapshot(tx, repairId, undefined, options.allowEmptyCommonLines))) {
+    throw new ReopenApprovalError("新しい見積書の内容とPDFが一致しません。再発行してください。");
   }
 }

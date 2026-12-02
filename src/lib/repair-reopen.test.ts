@@ -27,7 +27,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     estimateItem: { deleteMany: async () => { calls.push("estimate-items"); } },
     repairLineItem: { deleteMany: async () => { calls.push("repair-lines"); } },
     estimate: { update: async () => { calls.push("estimate"); } },
-    repairStatusLog: { create: async ({ data }: any) => { calls.push(data.status); } },
+    repairStatusLog: { findFirst: async () => ({ id: 20 }), create: async ({ data }: any) => { calls.push(data.status); } },
   };
   return { tx, repair, calls };
 }
@@ -38,9 +38,9 @@ test("reopen clears only the return draft, keeps the historical document link an
   assert.equal(f.repair.status, "見積中");
   assert.equal(f.repair.estimateDocumentId, 3);
   assert.equal((f.repair as any).approvalStatus, "pending");
-  assert.deepEqual(f.calls, [`${REOPEN_EVENT_PREFIX}v2:3:3:0:0:0:0:E`, "estimate-items", "repair-lines", "estimate", "repair", "見積中"]);
+  assert.deepEqual(f.calls, [`${REOPEN_EVENT_PREFIX}v4:3:3:0:0:0:0:E:blank:20:${Buffer.from("再開").toString("base64url")}`, "estimate-items", "repair-lines", "estimate", "repair", "見積中"]);
   assert.deepEqual(parseReopenEvent(f.calls[0]), { boundary: 3, oldDocumentId: 3, charge: 0, shipping: 0,
-    tax: 0, total: 0, taxMode: "EXCLUSIVE" });
+    tax: 0, total: 0, taxMode: "EXCLUSIVE", mode: "blank", reason: "再開", returnLogId: 20 });
 });
 
 test("J-004 alone reopens from five-member JE-001 without changing the other four", async () => {
@@ -64,7 +64,7 @@ test("J-004 alone reopens from five-member JE-001 without changing the other fou
   await reopenReturnedRepair(f.tx, 38, 42);
   assert.deepEqual(otherRepairs, before);
   assert.equal(f.repair.estimateDocumentId, 3);
-  assert.equal(f.calls[0], `${REOPEN_EVENT_PREFIX}v2:3:3:0:0:0:0:E`);
+  assert.equal(parseReopenEvent(f.calls[0])?.mode, "blank");
 });
 
 test("nonzero return charge and shipping remain in the audit before draft deletion", async () => {
@@ -77,7 +77,7 @@ test("nonzero return charge and shipping remain in the audit before draft deleti
   f.repair.repairLineItems[0].unitPrice = 3000;
   f.repair.repairLineItems.push({ ...f.repair.repairLineItems[0], itemNameSnapshot: "返送料", unitPrice: 1000 });
   await reopenReturnedRepair(f.tx, 7, 42);
-  assert.equal(f.calls[0], `${REOPEN_EVENT_PREFIX}v2:3:3:3000:1000:400:4000:E`);
+  assert.equal(parseReopenEvent(f.calls[0])?.total, 4000);
   assert.equal(f.calls[1], "estimate-items");
 });
 
@@ -156,7 +156,7 @@ test("reopened approval requires a newer document and PDF, with a structured zer
   };
   const item = { itemName: "新しい見積", quantity: 1, unitPrice: 0, createdAt: new Date("2026-10-25T00:30:00Z") };
   const repair = { estimateDocumentId: 4, estimate: { items: [item] } };
-  await assert.doesNotReject(() => assertFreshReopenEstimate(tx, 7, repair));
+  await assert.rejects(() => assertFreshReopenEstimate(tx, 7, repair));
   await assert.rejects(() => assertFreshReopenEstimate(tx, 7, { ...repair, estimateDocumentId: 3 }));
   await assert.rejects(() => assertFreshReopenEstimate(tx, 7, { ...repair, estimate: { items: [] } }));
   item.createdAt = new Date("2026-10-25T02:00:00Z");

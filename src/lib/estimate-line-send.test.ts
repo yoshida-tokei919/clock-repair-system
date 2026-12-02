@@ -5,6 +5,7 @@ import { queueEstimateLineSend, resolveEstimateLineDestination, EstimateLineNotF
 import { confirmLineManagerSendOutbox, LineManagerSendOutboxError } from "./line-manager-send-outbox";
 import { businessEstimateLineKey, estimateLineKey, estimateLineKeyPrefix } from "./estimate-line-confirmation";
 import { REOPEN_EVENT_PREFIX } from "./repair-reopen-approval";
+import { issuedOptionSourceHash } from "./estimate-options";
 
 const verifiedAt = new Date("2026-10-04T00:00:00Z");
 const estimateUrl = "https://example.com/customer/repairs/document-token";
@@ -47,6 +48,9 @@ test("estimate destination requires each Repair's own promoted Inquiry and one v
 
 function fakeDb(business = false, proxy = false) {
   const rows = business ? [repair(2, { inquiryWatchPromotion: null }), repair(3, { inquiryWatchPromotion: null })] : [repair(2), repair(3)];
+  const document: any = { customerId: 4, id: 11, repairs: rows,
+    currentPdfFile: { storageKey: "pdf-key", status: "current", estimateDocumentId: 11,
+      hash: "hash", generatedAt: new Date("2026-10-04T01:00:00Z") } };
   let outbox: any = null;
   let queued = 0;
   let users = [{ id: 5, linkedCustomerId: proxy ? 9 : 4, lineManagerChat: { id: 6, lineUserId: 5, verifiedAt } }];
@@ -55,9 +59,7 @@ function fakeDb(business = false, proxy = false) {
   const reopenEvents = new Map<number, { status: string; changedAt: Date }>();
   const tx: any = {
     customer: { findUnique: async () => ({ type: business ? "business" : "individual", lineContactCustomerId: proxy ? 9 : null }) },
-    estimateDocument: { findUnique: async () => ({ customerId: 4, id: 11, repairs: rows,
-      currentPdfFile: { storageKey: "pdf-key", status: "current", estimateDocumentId: 11,
-        hash: "hash", generatedAt: new Date("2026-10-04T01:00:00Z") } }) },
+    estimateDocument: { findUnique: async () => document },
     repairStatusLog: {
       findFirst: async ({ where }: any) => reopenEvents.get(where.repairId) ?? null,
       findMany: async ({ where }: any) => [...reopenEvents.values()].filter(event =>
@@ -77,7 +79,7 @@ function fakeDb(business = false, proxy = false) {
     lineUser: { findMany: async () => users },
     inquiry: { findUnique: async () => inquiry, findFirst: async () => inquiry },
     lineManagerChat: { findUnique: async () => chat },
-    repair: { findUnique: async () => repair(2) },
+    repair: { findUnique: async ({ where }: any) => rows.find(row => row.id === where.id) ?? null },
     lineManagerSendOutbox: {
       findFirst: async () => outbox,
       upsert: async ({ create }: any) => {
@@ -87,7 +89,7 @@ function fakeDb(business = false, proxy = false) {
     },
   };
   return { db: { ...tx, $transaction: async (fn: (client: any) => Promise<unknown>) => fn(tx) } as any,
-    rows, get counts() { return { queued }; }, get outbox() { return outbox; },
+    rows, document, get counts() { return { queued }; }, get outbox() { return outbox; },
     set users(value: typeof users) { users = value; },
     set inquiry(value: typeof inquiry) { inquiry = value; },
     set chat(value: typeof chat) { chat = value; },
@@ -125,11 +127,36 @@ test("B2B estimate group fails closed if any member still uses its pre-reopen do
   assert.equal(f.counts.queued, 0);
 });
 
+function issueFreshZeroYenQuote(f: ReturnType<typeof fakeDb>) {
+  const issued = repair(2, { estimate: { pricingTaxMode: "EXCLUSIVE", totalAmount: 0,
+    taxAmount: 0, discountAmount: 0, shipping: 0, items: [{ id: 21, type: "labor",
+      itemName: "新しい見積", quantity: 1, unitPrice: 0, partsMasterId: null,
+      sourceAreaSnapshot: null, categoryNameSnapshot: null, targetPartNameSnapshot: null,
+      actionNameSnapshot: null, detailLabelSnapshot: null, b2cDisplayNameSnapshot: null,
+      gradeNameSnapshot: null, createdAt: new Date("2026-10-04T00:30:00Z") }] } });
+  f.rows[0] = issued;
+  f.document.repairs = f.rows;
+  Object.assign(f.document, { pricingTaxMode: "EXCLUSIVE", totalAmount: 0, taxAmount: 0 });
+  Object.assign(issued, { estimateDocument: f.document });
+  Object.assign(f.document.currentPdfFile, { id: 31, fileSize: 128, version: 1,
+    optionSourceHashes: { "2": issuedOptionSourceHash(f.document, issued as any) } });
+}
+
 test("fresh zero-yen structured quote and PDF can queue after reopening", async () => {
   const f = fakeDb();
+  issueFreshZeroYenQuote(f);
   f.markReopened(2, 10);
   await queueEstimateLineSend(f.db, 11, "https://example.com");
   assert.equal(f.counts.queued, 1);
+});
+
+test("stale PDF source hash prevents estimate LINE queue after reopening", async () => {
+  const f = fakeDb();
+  issueFreshZeroYenQuote(f);
+  f.document.currentPdfFile.optionSourceHashes["2"] += "-stale";
+  f.markReopened(2, 10);
+  await assert.rejects(queueEstimateLineSend(f.db, 11, "https://example.com"), /一致しません/);
+  assert.equal(f.counts.queued, 0);
 });
 
 test("estimate LINE queue allows the established interactive transaction budget", async () => {

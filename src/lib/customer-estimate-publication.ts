@@ -9,6 +9,7 @@ export function hasIssuedPdf(repair: any): boolean {
 }
 
 export function hasCurrentPublishedEstimate(repair: any): boolean {
+  if (repair.reopenDocumentArchived) return false;
   const document = repair.estimateDocument;
   const pdf = document?.currentPdfFile;
   return Boolean(hasIssuedPdf(repair) && repair.estimate &&
@@ -35,7 +36,7 @@ export function publishedApprovedEstimate(repair: any): PublishedApprovedEstimat
   const approval = repair.estimateOptionApproval;
   const document = repair.estimateDocument;
   const pdf = document?.currentPdfFile;
-  if (!approval || repair.approvalStatus !== "approved" || !hasIssuedPdf(repair) ||
+  if (!approval || repair.reopenDocumentArchived || repair.approvalStatus !== "approved" || !hasIssuedPdf(repair) ||
       approval.repairId !== repair.id || approval.estimateDocumentId !== document.id ||
       approval.pdfFileId !== pdf.id ||
       typeof approval.optionSourceHash !== "string" || !approval.optionSourceHash ||

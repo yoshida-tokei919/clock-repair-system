@@ -86,6 +86,10 @@ export default async function RepairDetailPage({ params, searchParams }: { param
             partAllocations: { select: { partsMasterId: true, quantity: true, state: true } },
             photos: true,
             logs: {
+                where: { AND: [
+                    { status: { not: { startsWith: "EVENT:PRE_RETURN_ESTIMATE:" } } },
+                    { status: { not: { startsWith: "EVENT:RETURN_ESTIMATE_BIND:" } } },
+                ] },
                 orderBy: { id: 'asc' },
                 select: { status: true, changedAt: true }
             },

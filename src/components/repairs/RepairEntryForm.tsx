@@ -37,7 +37,7 @@ import { canApplyPartsOrderStatus, getRepairStatusFromActiveOrderStatuses } from
 import { getRepairStatusForSave, getStatusDateUpdates } from "@/lib/repair-status-transition";
 import { canSelectRepairStatusStep, shouldSelectStatusStepOnDateChange } from "@/lib/repair-status-step-selection";
 import { hasUnsavedApprovalDraft } from "@/lib/repair-approval-draft";
-import { parseReopenEvent } from "@/lib/repair-reopen-approval";
+import { parseReopenEvent } from "@/lib/repair-reopen-event";
 import {
     PART_INPUT_TYPES,
     type PartInputType,
@@ -612,6 +612,8 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
     const [returnDialogOpen, setReturnDialogOpen] = useState(false);
     const [reopenDialogOpen, setReopenDialogOpen] = useState(false);
     const [reopenError, setReopenError] = useState("");
+    const [reopenMode, setReopenMode] = useState<"issued" | "draft" | "blank" | null>(null);
+    const [reopenReason, setReopenReason] = useState("");
     const [returnOutcome, setReturnOutcome] = useState<"修理不可返却" | "キャンセル返却">("修理不可返却");
     const [returnCharge, setReturnCharge] = useState("0");
     const [returnShipping, setReturnShipping] = useState("0");
@@ -2157,7 +2159,8 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
         setIsSaving(true);
         setReopenError("");
         try {
-            const res = await fetch(`/api/repairs/${initialData.id}/reopen`, { method: "POST" });
+            const res = await fetch(`/api/repairs/${initialData.id}/reopen`, { method: "POST",
+                headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: reopenMode, reason: reopenReason.trim() }) });
             const result = await res.json();
             if (!res.ok) throw new Error(result.error || "再開に失敗しました。");
             window.location.reload();
@@ -2918,9 +2921,9 @@ ${shopName}
                                             {new Date(log.changedAt).toLocaleDateString('ja-JP')}
                                         </span>
                                         <span className="text-zinc-600 font-medium">{reopen
-                                            ? <>返却案件を再開{reopen.charge !== null && `（返却料 ${reopen.charge.toLocaleString()}円、返送料 ${reopen.shipping!.toLocaleString()}円、税額 ${reopen.tax!.toLocaleString()}円、見積合計 ${reopen.total!.toLocaleString()}円）`}
+                                            ? <>返却案件を再開{reopen.mode && `［${reopen.mode === "issued" ? "発行済み見積を復元" : reopen.mode === "draft" ? "下書きに復元" : "新規の空の見積"}］`}{reopen.reason && ` 理由：${reopen.reason}`}{reopen.charge !== null && `（返却料 ${reopen.charge.toLocaleString()}円、返送料 ${reopen.shipping!.toLocaleString()}円、税額 ${reopen.tax!.toLocaleString()}円、見積合計 ${reopen.total!.toLocaleString()}円）`}
                                                 {reopen.oldDocumentId && <> · <a className="text-blue-700 underline" href={`/documents/estimate/${reopen.oldDocumentId}`}>旧見積書・保存済みPDF #{reopen.oldDocumentId}</a></>}</>
-                                            : log.status}</span>
+                                            : log.status.startsWith("EVENT:PRE_RETURN_ESTIMATE:") ? "返却前の見積履歴を保存" : log.status}</span>
                                     </div>;
                                 })
                             )}
@@ -4062,9 +4065,15 @@ ${shopName}
             </Dialog>
             <Dialog open={reopenDialogOpen} onOpenChange={(open) => { if (!isSaving) setReopenDialogOpen(open); }}>
                 <DialogContent>
-                    <DialogHeader><DialogTitle>返却案件を再開</DialogTitle><DialogDescription>返却用の現在の下書き明細を空にして「見積中」に戻します。過去の見積書とPDF、返却履歴、受付日は保持します。以前の見積明細は自動復元されません。新しい明細の入力、見積書とPDFの発行、改めて承認が必要です。未保存の画面入力は反映されません。</DialogDescription></DialogHeader>
+                    <DialogHeader><DialogTitle>返却案件を再開</DialogTitle><DialogDescription>再開方法を選んでください。未保存の画面入力は反映されません。T-038など復元用履歴がない過去の返却案件、選択肢付き・複数案件の見積書、紐づけが複雑な明細は自動復元できません。旧PDFを確認して手動で明細を再入力し、新しい見積書を発行できます。その場合は「新規の空の見積」を明示的に選んでください。</DialogDescription></DialogHeader>
+                    <div className="space-y-3 text-sm">
+                        <label className="flex gap-2"><input type="radio" name="reopen-mode" checked={reopenMode === "issued"} onChange={() => setReopenMode("issued")} />発行済み見積をそのまま復元：PDFを保持して承認待ちへ。顧客・管理者が承認できます。</label>
+                        <label className="flex gap-2"><input type="radio" name="reopen-mode" checked={reopenMode === "draft"} onChange={() => setReopenMode("draft")} />元の見積を下書きに復元：見積中へ。編集後、新しい見積書・PDFの発行が必要です。</label>
+                        <label className="flex gap-2"><input type="radio" name="reopen-mode" checked={reopenMode === "blank"} onChange={() => setReopenMode("blank")} />新規の空の見積：見積中へ。現在の返却用明細を空にします。</label>
+                        <div><Label htmlFor="reopen-reason">再開理由（必須）</Label><textarea id="reopen-reason" className="w-full rounded border p-2" maxLength={500} value={reopenReason} onChange={event => setReopenReason(event.target.value)} /></div>
+                    </div>
                     {reopenError && <p role="alert" className="text-sm text-red-600">{reopenError}</p>}
-                    <DialogFooter><Button type="button" variant="outline" disabled={isSaving} onClick={() => setReopenDialogOpen(false)}>閉じる</Button><Button type="button" disabled={isSaving} onClick={handleReopen}>{isSaving ? "処理中..." : "再開を確定"}</Button></DialogFooter>
+                    <DialogFooter><Button type="button" variant="outline" disabled={isSaving} onClick={() => setReopenDialogOpen(false)}>閉じる</Button><Button type="button" disabled={isSaving || !reopenMode || !reopenReason.trim()} onClick={handleReopen}>{isSaving ? "処理中..." : "再開を確定"}</Button></DialogFooter>
                 </DialogContent>
             </Dialog>
             <Dialog open={photoSettingsOpen} onOpenChange={setPhotoSettingsOpen}>

@@ -19,6 +19,8 @@ function fixture(status = "作業中", consumed = false, pendingPrepayment = fal
     repair: { findUnique: async () => repair },
     payment: { findFirst: async () => pendingPrepayment ? { id: 21 } : null },
     repairPartAllocation: { findFirst: async () => consumed ? { id: 12 } : null },
+    repairStatusLog: { findFirst: async ({ where }: any) => typeof where.status === "string" ? { id: 30 } : null,
+      create: async () => ({ id: 31 }) },
     estimate: { upsert: async ({ update }: any) => { totals = update; return repair.estimate; } },
     estimateItem: {
       deleteMany: async () => { calls.push("estimate-delete"); estimateItems = []; },
