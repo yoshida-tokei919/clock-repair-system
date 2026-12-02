@@ -1,14 +1,13 @@
 import { NextResponse } from "next/server";
 import { getAdminApiIdentity } from "@/lib/admin-api-auth";
 import { prisma } from "@/lib/prisma";
-import { deliverSelectedRepairs, parseBulkDeliveryRequest, parseRepairIds, previewBulkDelivery } from "@/lib/repair-bulk-delivery";
-import { shipmentTagReleaseFailure } from "@/lib/shipment-tag-release";
+import { bulkDeliveryFailure, deliverSelectedRepairs, parseBulkDeliveryRequest, parseRepairIds, previewBulkDelivery } from "@/lib/repair-bulk-delivery";
 
 export const dynamic = "force-dynamic";
 
 function failure(error: unknown) {
   if (error instanceof SyntaxError) return NextResponse.json({ error: "入力が不正です。" }, { status: 400 });
-  const result = shipmentTagReleaseFailure(error);
+  const result = bulkDeliveryFailure(error);
   if (result.status === 500) console.error("Bulk Repair delivery failed", error);
   return NextResponse.json({ error: result.status === 500 ? "一括納品に失敗しました。" : result.message }, { status: result.status });
 }

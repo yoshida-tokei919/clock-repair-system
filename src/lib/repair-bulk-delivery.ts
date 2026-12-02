@@ -1,9 +1,15 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { persistManualRepairStatus } from "@/lib/repair-manual-status";
 import { inspectRepairTagAssignments, parseRepairIds, parseRepairTagReleaseRequest, type RepairTagReleasePreview } from "@/lib/repair-tag-release";
-import { ShipmentTagReleaseError } from "@/lib/shipment-tag-release";
+import { ShipmentTagReleaseError, shipmentTagReleaseFailure } from "@/lib/shipment-tag-release";
 
 const conflict = "修理、発送、またはタグ割当の状態が変更されました。一覧を再読み込みして確認してください。";
+const timeoutMessage = "一括納品の処理時間が上限に達しました。処理結果を一覧で確認し、必要なら再度プレビューしてください。";
+
+export function bulkDeliveryFailure(error: unknown): { status: number; message: string } {
+  if (error && typeof error === "object" && "code" in error && error.code === "P2028")
+    return { status: 503, message: timeoutMessage };
+  return shipmentTagReleaseFailure(error);
+}
 type Snapshot = ReturnType<typeof parseRepairTagReleaseRequest>["snapshot"];
 const DELIVERABLE_STATUSES = ["作業完了", "キャンセル返却", "修理不可返却"] as const;
 type StatusSnapshot = { repairId: number; status: string }[];
@@ -72,14 +78,12 @@ export async function previewBulkDelivery(db: PrismaClient, repairIds: number[])
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 }
 
-export async function deliverSelectedRepairs(db: PrismaClient, input: ReturnType<typeof parseBulkDeliveryRequest>, adminId: number,
-  persist: typeof persistManualRepairStatus = persistManualRepairStatus) {
+export async function deliverSelectedRepairs(db: PrismaClient, input: ReturnType<typeof parseBulkDeliveryRequest>, adminId: number) {
   if (input.confirmed !== true) throw new ShipmentTagReleaseError(400, "明示的な確認が必要です。");
   return db.$transaction(async tx => {
     // Match the row locking order used by shipment delivery completion.
-    for (const repairId of [...input.repairIds].sort((a, b) => a - b)) {
-      await tx.$queryRaw`SELECT "id" FROM "Repair" WHERE "id" = ${repairId} FOR UPDATE`;
-    }
+    const sortedIds = [...input.repairIds].sort((a, b) => a - b);
+    await tx.$queryRaw`SELECT "id" FROM "Repair" WHERE "id" IN (${Prisma.join(sortedIds)}) ORDER BY "id" FOR UPDATE`;
     const { preview: current, missingDates } = await inspect(tx, input.repairIds);
     if (!current.deliverable) throw new ShipmentTagReleaseError(409, current.blockers.join(" "));
     const expectedStatuses = new Map(input.statusSnapshot.map(row => [row.repairId, row.status]));
@@ -94,26 +98,41 @@ export async function deliverSelectedRepairs(db: PrismaClient, input: ReturnType
       })) throw new ShipmentTagReleaseError(409, conflict);
     }
 
+    // The canonical Japan Post completion path finalizes these same terminal statuses
+    // with only a Repair status/date update and a status log; no part reconciliation.
     const deliveredAt = new Date();
+    const groups = new Map<string, { ids: number[]; date: Date | null }>();
     for (const repairId of input.repairIds) {
-      const result = await persist(tx, repairId, "納品済み", adminId);
-      if (result.repair.status !== "納品済み") throw new ShipmentTagReleaseError(409, conflict);
-      if (missingDates.has(repairId)) {
-        await tx.repair.update({ where: { id: repairId }, data: { deliveryDateActual: missingDates.get(repairId) ?? deliveredAt } });
-      }
+      const date = missingDates.has(repairId) ? missingDates.get(repairId) ?? deliveredAt : null;
+      const key = date?.toISOString() ?? "existing";
+      const group = groups.get(key) ?? { ids: [], date };
+      group.ids.push(repairId);
+      groups.set(key, group);
     }
+    for (const group of groups.values()) {
+      const updated = await tx.repair.updateMany({
+        where: { id: { in: group.ids }, status: { in: [...DELIVERABLE_STATUSES] } },
+        data: { status: "納品済み", ...(group.date ? { deliveryDateActual: group.date } : {}) },
+      });
+      if (updated.count !== group.ids.length) throw new ShipmentTagReleaseError(409, conflict);
+    }
+    const logged = await tx.repairStatusLog.createMany({ data: input.repairIds.map(repairId => ({
+      repairId, status: "納品済み", changedBy: adminId,
+    })) });
+    if (logged.count !== input.repairIds.length) throw new ShipmentTagReleaseError(409, conflict);
     if (input.releaseTags) {
-      for (const row of current.rows.filter(row => row.status === "READY")) {
+      const ready = current.rows.filter(row => row.status === "READY");
+      if (ready.length) {
         const released = await tx.physicalTagAssignment.updateMany({ where: {
-          id: row.assignmentId!, repairId: row.repairId, physicalTagId: row.physicalTagId!, releasedAt: null,
-          physicalTag: { status: "ACTIVE" },
+          OR: ready.map(row => ({ id: row.assignmentId!, repairId: row.repairId, physicalTagId: row.physicalTagId! })),
+          releasedAt: null, physicalTag: { status: "ACTIVE" },
         }, data: { releasedAt: deliveredAt, releasedBy: adminId, releaseReason: "一括納品時にNFCタグ割当解除" } });
-        if (released.count !== 1) throw new ShipmentTagReleaseError(409, conflict);
+        if (released.count !== ready.length) throw new ShipmentTagReleaseError(409, conflict);
       }
     }
     return { deliveredCount: input.repairIds.length, releasedCount: input.releaseTags ? current.eligibleCount : 0,
       skippedCount: input.releaseTags ? current.skippedCount : 0 };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 5000, timeout: 20000 });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 5000, timeout: 30000 });
 }
 
 export { parseRepairIds };
