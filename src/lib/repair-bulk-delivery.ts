@@ -5,17 +5,33 @@ import { ShipmentTagReleaseError } from "@/lib/shipment-tag-release";
 
 const conflict = "修理、発送、またはタグ割当の状態が変更されました。一覧を再読み込みして確認してください。";
 type Snapshot = ReturnType<typeof parseRepairTagReleaseRequest>["snapshot"];
-export type BulkDeliveryPreview = RepairTagReleasePreview & { deliverable: boolean; blockers: string[] };
+const DELIVERABLE_STATUSES = ["作業完了", "キャンセル返却", "修理不可返却"] as const;
+type StatusSnapshot = { repairId: number; status: string }[];
+export type BulkDeliveryPreview = RepairTagReleasePreview & { deliverable: boolean; blockers: string[]; statusSnapshot: StatusSnapshot };
 
-export function parseBulkDeliveryRequest(body: unknown): { repairIds: number[]; confirmed: true; releaseTags: boolean; snapshot: Snapshot } {
+export function parseBulkDeliveryRequest(body: unknown): { repairIds: number[]; confirmed: true; releaseTags: boolean; snapshot: Snapshot; statusSnapshot: StatusSnapshot } {
   if (!body || typeof body !== "object" || Array.isArray(body) ||
-      Object.keys(body).some(key => !["repairIds", "confirmed", "releaseTags", "snapshot"].includes(key))) {
+      Object.keys(body).some(key => !["repairIds", "confirmed", "releaseTags", "snapshot", "statusSnapshot"].includes(key))) {
     throw new ShipmentTagReleaseError(400, "入力が不正です。");
   }
   const value = body as Record<string, unknown>;
   if (typeof value.releaseTags !== "boolean") throw new ShipmentTagReleaseError(400, "タグ解放の選択が不正です。");
   const parsed = parseRepairTagReleaseRequest({ repairIds: value.repairIds, confirmed: value.confirmed, snapshot: value.snapshot });
-  return { ...parsed, releaseTags: value.releaseTags };
+  if (!Array.isArray(value.statusSnapshot) || value.statusSnapshot.length !== parsed.repairIds.length)
+    throw new ShipmentTagReleaseError(400, "全選択案件のステータス確認が必要です。");
+  const statusSnapshot = value.statusSnapshot.map(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item) ||
+        Object.keys(item).length !== 2 || !Object.hasOwn(item, "repairId") || !Object.hasOwn(item, "status"))
+      throw new ShipmentTagReleaseError(400, "ステータスの確認内容が不正です。");
+    const row = item as Record<string, unknown>;
+    if (!parsed.repairIds.includes(row.repairId as number) ||
+        !DELIVERABLE_STATUSES.includes(row.status as typeof DELIVERABLE_STATUSES[number]))
+      throw new ShipmentTagReleaseError(400, "ステータスの確認内容が不正です。");
+    return { repairId: row.repairId as number, status: row.status as string };
+  });
+  if (new Set(statusSnapshot.map(row => row.repairId)).size !== parsed.repairIds.length)
+    throw new ShipmentTagReleaseError(400, "ステータスの確認内容が不正です。");
+  return { ...parsed, releaseTags: value.releaseTags, statusSnapshot };
 }
 
 async function inspect(tx: Prisma.TransactionClient, repairIds: number[]): Promise<{
@@ -27,7 +43,8 @@ async function inspect(tx: Prisma.TransactionClient, repairIds: number[]): Promi
   } });
   if (repairs.length !== repairIds.length) throw new ShipmentTagReleaseError(404, "選択した修理案件が見つかりません。");
   const blockers: string[] = [];
-  if (repairs.some(repair => repair.status !== "作業完了")) blockers.push("作業完了以外の案件が含まれています。");
+  if (repairs.some(repair => !DELIVERABLE_STATUSES.includes(repair.status as typeof DELIVERABLE_STATUSES[number])))
+    blockers.push("納品・返却可能な状態（作業完了・キャンセル返却・修理不可返却）以外の案件が含まれています。");
   if (repairs.some(repair => repair.shipmentRepairs.some(link =>
     link.shipment.direction === "OUTBOUND" && link.shipment.status !== "CANCELLED" && link.shipment.status !== "DELIVERED"))) {
     blockers.push("進行中の発送に含まれる案件があります。");
@@ -45,7 +62,9 @@ async function inspect(tx: Prisma.TransactionClient, repairIds: number[]): Promi
     }
   }
   const tags = await inspectRepairTagAssignments(tx, repairIds);
-  return { preview: { ...tags, deliverable: blockers.length === 0, blockers }, missingDates };
+  const statuses = new Map(repairs.map(repair => [repair.id, repair.status]));
+  return { preview: { ...tags, deliverable: blockers.length === 0, blockers,
+    statusSnapshot: repairIds.map(repairId => ({ repairId, status: statuses.get(repairId)! })) }, missingDates };
 }
 
 export async function previewBulkDelivery(db: PrismaClient, repairIds: number[]): Promise<BulkDeliveryPreview> {
@@ -63,6 +82,9 @@ export async function deliverSelectedRepairs(db: PrismaClient, input: ReturnType
     }
     const { preview: current, missingDates } = await inspect(tx, input.repairIds);
     if (!current.deliverable) throw new ShipmentTagReleaseError(409, current.blockers.join(" "));
+    const expectedStatuses = new Map(input.statusSnapshot.map(row => [row.repairId, row.status]));
+    if (current.statusSnapshot.some(row => expectedStatuses.get(row.repairId) !== row.status))
+      throw new ShipmentTagReleaseError(409, conflict);
     if (input.releaseTags) {
       if (current.rows.some(row => row.status === "INVALID_ASSIGNMENT")) throw new ShipmentTagReleaseError(409, "無効なNFCタグ割当があります。");
       const expected = new Map(input.snapshot.map(row => [row.repairId, row]));

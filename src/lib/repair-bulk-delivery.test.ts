@@ -9,10 +9,12 @@ const status = (error: unknown) => shipmentTagReleaseFailure(error).status;
 const input = { confirmed: true as const, releaseTags: true, repairIds: [10, 11], snapshot: [
   { repairId: 10, assignmentId: 100, physicalTagId: 1 },
   { repairId: 11, assignmentId: null, physicalTagId: null },
-] };
+], statusSnapshot: [{ repairId: 10, status: "作業完了" }, { repairId: 11, status: "作業完了" }] };
 
 function fixture() {
   let repairs = [10, 11].map(id => ({ id, inquiryNumber: `R-${id}`, status: "作業完了", deliveryDateActual: null as Date | null,
+    returnReason: `理由-${id}`, returnEstimate: { totalAmount: id * 100 }, refund: { amount: id * 10 },
+    returnHistory: [{ status: "キャンセル返却", changedBy: 7 }],
     shipmentRepairs: [] as { shipment: { direction: string; status: string; deliveredAt: Date | null } }[] }));
   let assignments = [{ id: 100, repairId: 10, physicalTagId: 1, releasedAt: null as Date | null,
     releasedBy: null as number | null, releaseReason: null as string | null, physicalTag: { shortCode: "PT-1", status: "ACTIVE" } }];
@@ -59,9 +61,51 @@ function fixture() {
 test("request requires confirmation, bounded IDs and complete assignment snapshot", () => {
   assert.deepEqual(parseBulkDeliveryRequest(input), input);
   for (const bad of [{ ...input, confirmed: false }, { ...input, releaseTags: "yes" },
-    { ...input, snapshot: input.snapshot.slice(0, 1) }, { ...input, repairIds: [10, 10] }]) {
+    { ...input, snapshot: input.snapshot.slice(0, 1) }, { ...input, repairIds: [10, 10] },
+    { ...input, statusSnapshot: undefined }, { ...input, statusSnapshot: input.statusSnapshot.slice(0, 1) },
+    { ...input, statusSnapshot: [{ repairId: 10, status: "作業完了" }, { repairId: 10, status: "作業完了" }] },
+    { ...input, statusSnapshot: [{ repairId: 10, status: "作業中" }, input.statusSnapshot[1]] }]) {
     assert.throws(() => parseBulkDeliveryRequest(bad), error => status(error) === 400);
   }
+});
+
+test("mixed terminal statuses deliver while retaining return fields and history", async () => {
+  const f = fixture();
+  f.repairs[0].status = "キャンセル返却";
+  f.repairs[1].status = "修理不可返却";
+  const before = f.repairs.map(row => ({ reason: row.returnReason, estimate: structuredClone(row.returnEstimate),
+    refund: structuredClone(row.refund), history: structuredClone(row.returnHistory) }));
+  const preview = await previewBulkDelivery(f.db, input.repairIds);
+  assert.equal(preview.deliverable, true);
+  assert.deepEqual(preview.statusSnapshot.map(row => row.status), ["キャンセル返却", "修理不可返却"]);
+  await deliverSelectedRepairs(f.db, { ...input, statusSnapshot: preview.statusSnapshot }, 42, f.persist);
+  assert.deepEqual(f.repairs.map(row => row.status), ["納品済み", "納品済み"]);
+  assert.deepEqual(f.repairs.map(row => ({ reason: row.returnReason, estimate: row.returnEstimate,
+    refund: row.refund, history: row.returnHistory })), before);
+  assert.deepEqual(f.logs.map(row => row.status), ["納品済み", "納品済み"]);
+});
+
+test("all three terminal statuses are accepted together", async () => {
+  const f = fixture();
+  f.repairs[1].status = "修理不可返却";
+  f.repairs.push({ ...structuredClone(f.repairs[1]), id: 12, inquiryNumber: "R-12", status: "キャンセル返却" });
+  const repairIds = [10, 11, 12];
+  const preview = await previewBulkDelivery(f.db, repairIds);
+  assert.deepEqual(preview.statusSnapshot.map(row => row.status), ["作業完了", "修理不可返却", "キャンセル返却"]);
+  await deliverSelectedRepairs(f.db, { ...input, repairIds,
+    snapshot: [...input.snapshot, { repairId: 12, assignmentId: null, physicalTagId: null }],
+    statusSnapshot: preview.statusSnapshot }, 42, f.persist);
+  assert.deepEqual(f.repairs.map(row => row.status), ["納品済み", "納品済み", "納品済み"]);
+});
+
+test("eligible status changed after preview rejects without writes", async () => {
+  const f = fixture();
+  const preview = await previewBulkDelivery(f.db, input.repairIds);
+  f.repairs[1].status = "キャンセル返却";
+  await assert.rejects(() => deliverSelectedRepairs(f.db, { ...input, statusSnapshot: preview.statusSnapshot }, 42, f.persist),
+    error => status(error) === 409);
+  assert.deepEqual(f.repairs.map(row => row.status), ["作業完了", "キャンセル返却"]);
+  assert.equal(f.logs.length, 0);
 });
 
 test("delivery records status and date, releases active assignment, preserves tag identity and history", async () => {
@@ -124,10 +168,13 @@ test("mixed status, active shipment and changed tag reject before any write", as
   }
 });
 
-test("failed tag release rolls back every status and date", async () => {
+test("failed tag release rolls back mixed statuses and dates", async () => {
   const f = fixture(); f.failRelease();
-  await assert.rejects(() => deliverSelectedRepairs(f.db, input, 42, f.persist), error => status(error) === 409);
-  assert.deepEqual(f.repairs.map(row => row.status), ["作業完了", "作業完了"]);
+  f.repairs[1].status = "キャンセル返却";
+  const preview = await previewBulkDelivery(f.db, input.repairIds);
+  await assert.rejects(() => deliverSelectedRepairs(f.db, { ...input, statusSnapshot: preview.statusSnapshot }, 42, f.persist), error => status(error) === 409);
+  assert.deepEqual(f.repairs.map(row => row.status), ["作業完了", "キャンセル返却"]);
   assert.ok(f.repairs.every(row => row.deliveryDateActual === null));
   assert.equal(f.assignments[0].releasedAt, null);
+  assert.equal(f.logs.length, 0);
 });

@@ -177,7 +177,8 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
         try {
             const response = await fetch("/api/repairs/bulk-delivery", { method: "PUT", headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ confirmed: true, repairIds: deliverySelectedIds.current, releaseTags: releaseOnDelivery,
-                    snapshot: deliveryPreview.rows.map(row => ({ repairId: row.repairId, assignmentId: row.assignmentId, physicalTagId: row.physicalTagId })) }) });
+                    snapshot: deliveryPreview.rows.map(row => ({ repairId: row.repairId, assignmentId: row.assignmentId, physicalTagId: row.physicalTagId })),
+                    statusSnapshot: deliveryPreview.statusSnapshot }) });
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || "一括納品に失敗しました。");
             toast({ title: `${result.deliveredCount}件を納品済みにしました`,
@@ -303,7 +304,7 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
                         NFCタグ割当解除
                     </Button>
                     <Button size="sm" onClick={openDeliveryPreview} disabled={isGenerating || tagLocked.current}>
-                        選択案件を納品済みにする
+                        選択案件を納品・返却完了にする
                     </Button>
                 </div>
             )}
@@ -317,8 +318,8 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
                 }} />
             <Dialog open={deliveryPreview !== null} onOpenChange={open => !open && closeDeliveryPreview()}>
                 <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
-                    <DialogHeader><DialogTitle>一括納品の確認</DialogTitle></DialogHeader>
-                    <p className="text-sm">選択した{deliverySelectedIds.current.length}件を「作業完了」から「納品済み」に変更し、実納品日とステータス履歴を記録します。</p>
+                    <DialogHeader><DialogTitle>一括納品・返却完了の確認</DialogTitle></DialogHeader>
+                    <p className="text-sm">選択した{deliverySelectedIds.current.length}件の「作業完了」「キャンセル返却」「修理不可返却」を「納品済み」に変更し、実納品日とステータス履歴を記録します。返却履歴・返却見積・返金情報は保持されます。</p>
                     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={releaseOnDelivery} disabled={deliveryBusy}
                         onChange={event => setReleaseOnDelivery(event.target.checked)} />選択案件の有効なNFCタグ割当をすべて解除する</label>
                     <p className="text-sm">解除対象 {deliveryPreview?.eligibleCount ?? 0}件 / タグ未割当 {deliveryPreview?.skippedCount ?? 0}件。タグのUIDと割当履歴は保持されます。</p>
@@ -327,7 +328,7 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
                         <p className="text-sm text-red-700">無効なNFCタグ割当があります。解除を選択したまま納品できません。</p>}
                     <ul className="max-h-80 space-y-1 overflow-y-auto text-sm">
                         {deliveryPreview?.rows.map(row => <li key={row.repairId} className="rounded border p-2">
-                            {row.inquiryNumber} / {row.shortCode ?? "タグなし"} / {row.status === "READY" ? "有効な割当" : row.status === "NO_ACTIVE_ASSIGNMENT" ? "未割当" : "割当を確認してください"}
+                            {row.inquiryNumber} / 現在: {deliveryPreview.statusSnapshot.find(item => item.repairId === row.repairId)?.status} / {row.shortCode ?? "タグなし"} / {row.status === "READY" ? "有効な割当" : row.status === "NO_ACTIVE_ASSIGNMENT" ? "未割当" : "割当を確認してください"}
                         </li>)}
                     </ul>
                     <DialogFooter>
