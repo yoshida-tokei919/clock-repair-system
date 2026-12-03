@@ -52,38 +52,46 @@ const unknown: Prisma.RepairLineItemWhereInput = {
 };
 
 export function buildCandidateWhere(filters: ReturnType<typeof parseCandidateFilters>): Prisma.RepairWhereInput {
-  const copy = "コピー";
+  const containsCopy = { contains: "コピー" };
+  const lacksCopy = { not: containsCopy };
   const and: Prisma.RepairWhereInput[] = [
     { status: "納品済み", photoPostingOptOut: false },
     { publicCases: { none: { sourceType: "WEB_APP", OR: [
       { b2bPublishStatus: "PUBLISHED" }, { b2cPublishStatus: "PUBLISHED" },
     ] } } },
-    { NOT: { OR: [
-      { watch: { is: { brand: { is: { name: { contains: copy } } } } } },
-      { watch: { is: { brand: { is: { nameJp: { contains: copy } } } } } },
-      { watch: { is: { model: { is: { name: { contains: copy } } } } } },
-      { watch: { is: { model: { is: { nameJp: { contains: copy } } } } } },
-      { watch: { is: { reference: { is: { name: { contains: copy } } } } } },
-      { watch: { is: { caseReference: { is: { name: { contains: copy } } } } } },
-      { watch: { is: { caliber: { is: { name: { contains: copy } } } } } },
-      { movementCaliber: { is: { name: { contains: copy } } } },
-      { baseMovementCaliber: { is: { name: { contains: copy } } } },
-      { watch: { is: { modelNameInput: { contains: copy } } } },
-      { repairLineItems: { some: { OR: [
-        { itemNameSnapshot: { contains: copy } },
-        { estimateDisplayNameSnapshot: { contains: copy } },
-        { b2cDisplayNameSnapshot: { contains: copy } },
-        { targetPartNameSnapshot: { contains: copy } },
-        { actionNameSnapshot: { contains: copy } },
-        { categoryNameSnapshot: { contains: copy } },
-        { detailLabelSnapshot: { contains: copy } },
-      ] } } },
-      { publicCases: { some: { sourceType: "WEB_APP", OR: [
-        { brandName: { contains: copy } }, { modelName: { contains: copy } },
-        { workItems: { some: { OR: [{ normalizedWorkName: { contains: copy } }, { b2bDisplayName: { contains: copy } }, { b2cDisplayName: { contains: copy } }] } } },
-        { partItems: { some: { displayName: { contains: copy } } } },
-      ] } } },
-    ] } },
+    {
+      // Missing optional fields must pass the copy guard even when SQL LIKE yields UNKNOWN.
+      watch: { is: {
+        brand: { is: { name: lacksCopy, nameJp: lacksCopy } },
+        AND: [
+          { OR: [{ modelNameInput: null }, { modelNameInput: lacksCopy }] },
+          { OR: [{ model: null }, { model: { is: { name: lacksCopy, nameJp: lacksCopy } } }] },
+          { OR: [{ reference: null }, { reference: { is: { name: lacksCopy } } }] },
+          { OR: [{ caseReference: null }, { caseReference: { is: { name: lacksCopy } } }] },
+          { OR: [{ caliber: null }, { caliber: { is: { name: lacksCopy } } }] },
+        ],
+      } },
+      AND: [
+        { OR: [{ movementCaliber: null }, { movementCaliber: { is: { name: lacksCopy } } }] },
+        { OR: [{ baseMovementCaliber: null }, { baseMovementCaliber: { is: { name: lacksCopy } } }] },
+      ],
+      repairLineItems: { none: { OR: [
+        { itemNameSnapshot: containsCopy },
+        { estimateDisplayNameSnapshot: containsCopy },
+        { b2cDisplayNameSnapshot: containsCopy },
+        { targetPartNameSnapshot: containsCopy },
+        { actionNameSnapshot: containsCopy },
+        { categoryNameSnapshot: containsCopy },
+        { detailLabelSnapshot: containsCopy },
+      ] } },
+      publicCases: { none: { sourceType: "WEB_APP", OR: [
+        { brandName: containsCopy }, { modelName: containsCopy },
+        { workItems: { some: { OR: [
+          { normalizedWorkName: containsCopy }, { b2bDisplayName: containsCopy }, { b2cDisplayName: containsCopy },
+        ] } } },
+        { partItems: { some: { displayName: containsCopy } } },
+      ] } },
+    },
   ];
   const customerGroups = filters.customer.length ? filters.customer : filters.partnerId ? ["b2b"] : [];
   if (customerGroups.length) and.push({ OR: customerGroups.map(group => ({
