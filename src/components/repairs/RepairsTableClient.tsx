@@ -37,6 +37,7 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
     const [deliveryPreview, setDeliveryPreview] = useState<BulkDeliveryPreview | null>(null);
     const [deliveryBusy, setDeliveryBusy] = useState(false);
     const [releaseOnDelivery, setReleaseOnDelivery] = useState(true);
+    const [acknowledgeUnissued, setAcknowledgeUnissued] = useState(false);
     const deliverySubmitting = useRef(false);
     const deliverySelectedIds = useRef<number[]>([]);
     const tagLocked = useRef(false);
@@ -172,6 +173,7 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
     const closeDeliveryPreview = () => {
         if (deliveryBusy) return;
         setDeliveryPreview(null);
+        setAcknowledgeUnissued(false);
         deliverySelectedIds.current = [];
         tagLocked.current = false;
     };
@@ -181,6 +183,7 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
         tagLocked.current = true;
         deliverySelectedIds.current = [...selectedIds];
         setReleaseOnDelivery(true);
+        setAcknowledgeUnissued(false);
         setDeliveryBusy(true);
         try {
             const response = await fetch("/api/repairs/bulk-delivery", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -196,14 +199,15 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
     };
 
     const confirmDelivery = async () => {
-        if (!deliveryPreview?.deliverable || deliverySubmitting.current) return;
+        if (!deliveryPreview?.deliverable || (deliveryPreview.unissuedRepairIds.length > 0 && !acknowledgeUnissued) || deliverySubmitting.current) return;
         deliverySubmitting.current = true;
         setDeliveryBusy(true);
         try {
             const response = await fetch("/api/repairs/bulk-delivery", { method: "PUT", headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ confirmed: true, repairIds: deliverySelectedIds.current, releaseTags: releaseOnDelivery,
                     snapshot: deliveryPreview.rows.map(row => ({ repairId: row.repairId, assignmentId: row.assignmentId, physicalTagId: row.physicalTagId })),
-                    statusSnapshot: deliveryPreview.statusSnapshot }) });
+                    statusSnapshot: deliveryPreview.statusSnapshot,
+                    acknowledgedUnissuedRepairIds: deliveryPreview.unissuedRepairIds.length > 0 ? deliveryPreview.unissuedRepairIds : [] }) });
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || "一括納品に失敗しました。");
             toast({ title: `${result.deliveredCount}件を納品済みにしました`,
@@ -214,6 +218,7 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
             toast({ title: "一括納品に失敗しました", description: error instanceof Error ? error.message : "再確認してください", variant: "destructive" });
         } finally {
             setDeliveryPreview(null);
+            setAcknowledgeUnissued(false);
             deliverySelectedIds.current = [];
             tagLocked.current = false;
             deliverySubmitting.current = false;
@@ -345,6 +350,12 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
                 <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
                     <DialogHeader><DialogTitle>一括納品・返却完了の確認</DialogTitle></DialogHeader>
                     <p className="text-sm">選択した{deliverySelectedIds.current.length}件の「作業完了」「キャンセル返却」「修理不可返却」を「納品済み」に変更し、実納品日とステータス履歴を記録します。返却履歴・返却見積・返金情報は保持されます。</p>
+                    {!!deliveryPreview?.unissuedRepairIds.length && <div className="rounded border-2 border-amber-500 bg-amber-50 p-3 text-sm text-amber-950" role="alert">
+                        <p className="font-bold">納品書が未発行の案件が{deliveryPreview.unissuedRepairIds.length}件あります</p>
+                        <p>対象の問い合わせ番号: {deliveryPreview.rows.filter(row => deliveryPreview.unissuedRepairIds.includes(row.repairId)).map(row => row.inquiryNumber).join("、")}</p>
+                        <label className="mt-2 flex items-center gap-2 font-semibold"><input type="checkbox" checked={acknowledgeUnissued} disabled={deliveryBusy}
+                            onChange={event => setAcknowledgeUnissued(event.target.checked)} />納品書が未発行のまま納品・返却完了にすることを確認しました</label>
+                    </div>}
                     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={releaseOnDelivery} disabled={deliveryBusy}
                         onChange={event => setReleaseOnDelivery(event.target.checked)} />選択案件の有効なNFCタグ割当をすべて解除する</label>
                     <p className="text-sm">解除対象 {deliveryPreview?.eligibleCount ?? 0}件 / タグ未割当 {deliveryPreview?.skippedCount ?? 0}件。タグのUIDと割当履歴は保持されます。</p>
@@ -359,6 +370,7 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
                     <DialogFooter>
                         <Button variant="outline" onClick={closeDeliveryPreview} disabled={deliveryBusy}>戻る</Button>
                         <Button onClick={confirmDelivery} disabled={deliveryBusy || !deliveryPreview?.deliverable ||
+                            (!!deliveryPreview?.unissuedRepairIds.length && !acknowledgeUnissued) ||
                             (releaseOnDelivery && !!deliveryPreview?.rows.some(row => row.status === "INVALID_ASSIGNMENT"))}>確認して納品済みにする</Button>
                     </DialogFooter>
                 </DialogContent>
