@@ -1,5 +1,6 @@
 import { formatPublicCaseRef } from "./public-case-inline-editor";
 import type { CaseChannel } from "./public-case-inline-editor";
+import { isPhotoMask, maxPhotoMasks, type PhotoMask } from "./public-case-photo-masks";
 
 export const channelColumns = {
   b2c: { draft: "b2cDraft", published: "b2cPublished", status: "b2cPublishStatus", date: "b2cPublishedAt", audience: "B2C" },
@@ -9,13 +10,15 @@ export const channelColumns = {
 export const fieldLimits = { brand: 120, model: 160, modelRef: 120, caseRef: 120, caliber: 120, title: 160, body: 4000 };
 type Fields = Record<keyof typeof fieldLimits, string>;
 export type EditedLine = { source: string | null; name: string; showPrice: boolean; included?: boolean };
-export type SelectedPhoto = { kind: "repair" | "saved"; id: number; confirmed: boolean };
+export type SelectedPhoto = { kind: "repair" | "saved"; id: number; confirmed: boolean; masks?: PhotoMask[] };
+export const maxMaskedDraftPhotos = 60;
 export type ChannelContent = {
   fields: Fields;
   excludedFields?: (keyof Fields)[];
   work: EditedLine[];
   parts: EditedLine[];
   photos: SelectedPhoto[];
+  stashedPhotoMasks?: { id: number; masks: PhotoMask[] }[];
   mainPhoto: string | null;
 };
 export type ChannelDraft = ChannelContent & { revision: string };
@@ -64,13 +67,34 @@ export function photoKey(photo: Pick<SelectedPhoto, "kind" | "id">) {
   return `${photo.kind}:${photo.id}`;
 }
 
+export function updateCasePhotoSelection(content: ChannelContent, photo: Pick<SelectedPhoto, "kind" | "id">, include: boolean, confirmed: boolean): ChannelContent {
+  const key = photoKey(photo);
+  const selected = content.photos.find((item) => photoKey(item) === key);
+  const stash = content.stashedPhotoMasks ?? [];
+  const savedMasks = photo.kind === "repair" ? stash.find(({ id }) => id === photo.id)?.masks : undefined;
+  const masks = selected?.masks ?? savedMasks;
+  const photos = include
+    ? selected ? content.photos.map((item) => item === selected ? { ...item, confirmed } : item)
+      : [...content.photos, { kind: photo.kind, id: photo.id, confirmed, ...(masks ? { masks } : {}) }]
+    : content.photos.filter((item) => item !== selected);
+  const stashedPhotoMasks = photo.kind === "saved" ? stash
+    : include ? stash.filter(({ id }) => id !== photo.id)
+      : selected?.masks?.length ? [...stash, { id: photo.id, masks: selected.masks }] : stash;
+  const { stashedPhotoMasks: _previous, ...rest } = content;
+  return {
+    ...rest, photos, ...(stashedPhotoMasks.length ? { stashedPhotoMasks } : {}),
+    mainPhoto: photos.some((item) => photoKey(item) === content.mainPhoto)
+      ? content.mainPhoto : photos[0] ? photoKey(photos[0]) : null,
+  };
+}
+
 export function caseSearchKey(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 function parseContent(value: unknown, channel: CaseChannel): ChannelContent {
   const input = record(value);
-  only(input, ["fields", "excludedFields", "work", "parts", "photos", "mainPhoto"]);
+  only(input, ["fields", "excludedFields", "work", "parts", "photos", "mainPhoto", "stashedPhotoMasks"]);
   const rawFields = record(input.fields);
   only(rawFields, Object.keys(fieldLimits));
   const fields = Object.fromEntries(Object.entries(fieldLimits).map(([key, max]) => [key, checkedText(rawFields[key], max)])) as Fields;
@@ -102,19 +126,41 @@ function parseContent(value: unknown, channel: CaseChannel): ChannelContent {
   if (!Array.isArray(input.photos) || input.photos.length > 30) throw new CaseEditError("写真は30枚までです。");
   const photos: SelectedPhoto[] = input.photos.map((raw) => {
     const photo = record(raw);
-    only(photo, ["kind", "id", "confirmed"]);
+    only(photo, ["kind", "id", "confirmed", "masks"]);
     if ((photo.kind !== "repair" && photo.kind !== "saved") || !caseId(photo.id) || typeof photo.confirmed !== "boolean") {
       throw new CaseEditError("写真の指定が不正です。");
     }
-    return { kind: photo.kind, id: photo.id, confirmed: photo.confirmed };
+    const { masks } = photo;
+    if (masks !== undefined && (photo.kind !== "repair" || !Array.isArray(masks)
+      || masks.length > maxPhotoMasks || !masks.every(isPhotoMask))) {
+      throw new CaseEditError("写真マスクの形式が不正です。修理写真から設定し直してください。");
+    }
+    return { kind: photo.kind, id: photo.id, confirmed: photo.confirmed, ...(masks?.length ? { masks } : {}) };
   });
   const keys = new Set(photos.map(photoKey));
+  const rawStash = input.stashedPhotoMasks === undefined ? [] : input.stashedPhotoMasks;
+  if (!Array.isArray(rawStash) || rawStash.length + photos.filter((photo) => photo.masks?.length).length > maxMaskedDraftPhotos) {
+    throw new CaseEditError("下書きに保持できるマスク付き写真の上限を超えています。");
+  }
+  const stashedIds = new Set<number>();
+  const stashedPhotoMasks = rawStash.map((raw) => {
+    const entry = record(raw);
+    only(entry, ["id", "masks"]);
+    const { id, masks } = entry;
+    if (!caseId(id) || keys.has(`repair:${id}`) || stashedIds.has(id)
+      || !Array.isArray(masks) || !masks.length || masks.length > maxPhotoMasks || !masks.every(isPhotoMask)) {
+      throw new CaseEditError("下書きの写真マスクの指定が不正です。");
+    }
+    stashedIds.add(id);
+    return { id, masks };
+  });
   const { mainPhoto } = input;
   if (keys.size !== photos.length || (photos.length === 0 ? mainPhoto !== null : typeof mainPhoto !== "string" || !keys.has(mainPhoto))) {
     throw new CaseEditError("選択済みの写真からメイン写真を指定してください。");
   }
   return { fields, ...(excludedFields ? { excludedFields: excludedFields as (keyof Fields)[] } : {}),
-    work: lines(input.work), parts: lines(input.parts), photos, mainPhoto: mainPhoto as string | null };
+    work: lines(input.work), parts: lines(input.parts), photos, mainPhoto: mainPhoto as string | null,
+    ...(stashedPhotoMasks.length ? { stashedPhotoMasks } : {}) };
 }
 
 export function includedCaseContent(content: ChannelContent) {
@@ -129,7 +175,7 @@ export function lineSourceKey(key: string | null, sources: ReadonlyMap<string, L
 
 export function parseCaseEdit(value: unknown) {
   const input = record(value);
-  only(input, ["channel", "action", "revision", "content", "confirmNoPhotos", "confirmPublicContent"]);
+  only(input, ["channel", "action", "revision", "content", "confirmNoPhotos", "confirmPublicContent", "reviewedOtherPhotos"]);
   const { channel, action, revision } = input;
   if ((channel !== "b2b" && channel !== "b2c") || (action !== "save" && action !== "publish" && action !== "unpublish")
     || (revision !== null && (typeof revision !== "string" || !/^[a-f0-9-]{36}$/.test(revision)))) {
@@ -140,19 +186,23 @@ export function parseCaseEdit(value: unknown) {
     return { channel, action, revision } as const;
   }
   const content = parseContent(input.content, channel);
+  const { reviewedOtherPhotos } = input;
   if (action === "publish") {
     if (input.confirmPublicContent !== true) throw new CaseEditError("公開する内容の確認が必要です。");
     if (input.confirmNoPhotos !== undefined && typeof input.confirmNoPhotos !== "boolean") {
       throw new CaseEditError("写真の確認が不正です。");
     }
     if (!content.photos.length && input.confirmNoPhotos !== true) throw new CaseEditError("写真なしで公開する場合は確認が必要です。");
+    if (reviewedOtherPhotos !== undefined && (reviewedOtherPhotos !== true || !content.photos.some((photo) => photo.masks?.length))) {
+      throw new CaseEditError("別の公開先の写真確認が不正です。");
+    }
     const { fields, work, parts } = includedCaseContent(content);
     const labels = [...Object.values(fields), ...work.map((line) => line.name), ...parts.map((line) => line.name)];
     if (labels.some((value) => value.includes("コピー"))) throw new CaseEditError("コピーを含む事例は公開できません。");
   } else {
     only(input, ["channel", "action", "revision", "content"]);
   }
-  return { channel, action, revision, content } as const;
+  return { channel, action, revision, content, reviewedOtherPhotos } as const;
 }
 
 export function buildPublication(content: ChannelContent, channel: CaseChannel, sources: LineSource[], imageIds: number[]): ChannelPublication {

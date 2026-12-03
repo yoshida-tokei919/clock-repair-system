@@ -3,6 +3,7 @@ import "server-only";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { randomUUID } from "crypto";
+import type { PhotoMask } from "./public-case-photo-masks";
 
 const acceptedMimeTypes = new Map([["image/jpeg", "jpg"], ["image/png", "png"], ["image/webp", "webp"]]);
 
@@ -43,15 +44,14 @@ export function publicCasePhotoObjectKey(publicCaseId: number) {
   return `public-cases/${publicCaseId}/${randomUUID()}.webp`;
 }
 
-export async function copyRepairPhotoObjectToPublicCase(sourceKey: string, destinationKey: string) {
+export async function copyRepairPhotoObjectToPublicCase(sourceKey: string, destinationKey: string, masks?: readonly PhotoMask[]) {
   if (!isR2RepairPhotoKey(sourceKey) || !isR2PublicCasePhotoKey(destinationKey)) throw new Error("Invalid R2 photo copy request.");
   const storage = client();
   const Bucket = bucket();
   const source = await storage.send(new GetObjectCommand({ Bucket, Key: sourceKey }));
   if (!source.Body || !source.ContentLength || source.ContentLength > 20 * 1024 * 1024) throw new Error("Unsupported public photo size.");
-  // Re-encode the publication copy with source metadata stripped.
-  const { default: sharp } = await import("sharp");
-  const photo = await sharp(await source.Body.transformToByteArray(), { limitInputPixels: 40_000_000 }).rotate().webp({ quality: 92 }).toBuffer();
+  const { renderPublicCasePhoto } = await import("./public-case-photo-derivative");
+  const photo = await renderPublicCasePhoto(await source.Body.transformToByteArray(), masks);
   await storage.send(new PutObjectCommand({
     Bucket, Key: destinationKey, Body: photo, ContentType: "image/webp", CacheControl: "private, no-store",
   }));

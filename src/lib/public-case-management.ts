@@ -3,13 +3,14 @@ import { Prisma, type PublicCasePublishStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { buildCandidateWhere, parseCandidateFilters } from "./public-case-candidates";
 import {
-  buildPublication, CaseEditError, channelColumns, photoKey,
+  buildPublication, CaseEditError, channelColumns, photoKey, readPublication,
   type ChannelContent, type ChannelDraft, type LineSource, type parseCaseEdit,
 } from "./public-case-channels";
 import { resolveCaseRefFields, type CaseChannel } from "./public-case-inline-editor";
 import { copyRepairPhotoObjectToPublicCase, deleteRepairPhotoObject, isR2PublicCasePhotoKey, isR2RepairPhotoKey, publicCasePhotoObjectKey } from "./r2-repair-photos";
 
 import { isLegacyPublicImageUrl } from "./public-case-projection";
+import { InvalidPhotoMaskError } from "./public-case-photo-masks";
 
 const order = [{ sortOrder: "asc" }, { id: "asc" }] satisfies Prisma.PublicCaseWorkItemOrderByWithRelationInput[];
 const name = { select: { name: true } } as const;
@@ -113,8 +114,8 @@ function legacySourcePhotoId(image: SavedImage | undefined) {
 
 function legacyRepairPhoto(repair: Repair, image: SavedImage | undefined) {
   if (!image) return undefined;
-  const sourceId = legacySourcePhotoId(image);
-  return repair.photos.find((photo) => photo.id === sourceId || photo.storageKey === image.storagePath);
+  const sourceId = image.sourceRepairPhotoId ?? legacySourcePhotoId(image);
+  return repair.photos.find((photo) => photo.id === sourceId) ?? repair.photos.find((photo) => photo.storageKey === image.storagePath);
 }
 
 function hasCaseImageObject(image: SavedImage) {
@@ -123,6 +124,23 @@ function hasCaseImageObject(image: SavedImage) {
 
 function usableLegacyImage(image: SavedImage) {
   return hasCaseImageObject(image) || (isLegacyPublicImageUrl(image.url) && !image.url.startsWith("/api/"));
+}
+
+function needsOtherPhotoReview(repair: Repair, existing: SavedCase, channel: CaseChannel, maskedIds: Set<number>) {
+  const other = channel === "b2c" ? "b2b" : "b2c";
+  const columns = channelColumns[other];
+  if (existing[columns.status] !== "PUBLISHED") return false;
+  const stored = existing[columns.published];
+  const ids = readPublication(stored)?.imageIds;
+  const legacyVisible = stored === null && existing.reviewStatus === "APPROVED"
+    && (other === "b2b" || !existing.showPriceB2c);
+  return existing.images.some((image) => {
+    if (image.audience !== columns.audience && image.audience !== null) return false;
+    if (!ids?.includes(image.id) && !(legacyVisible && image.audience === null)) return false;
+    const sourceId = image.sourceRepairPhotoId ?? legacyRepairPhoto(repair, image)?.id;
+    // Old publications may not identify their source. Require review in that case as well.
+    return sourceId === undefined || maskedIds.has(sourceId);
+  });
 }
 
 function legacyContent(repair: Repair, channel: CaseChannel, sources: LineSource[]): ChannelContent {
@@ -181,13 +199,15 @@ export async function getCaseManagement(repairId: number) {
   if (!repair || !await eligible(prisma, repair)) throw new CaseEditError("編集できる修理事例が見つかりません。", 404);
   const existing = repair.publicCases[0];
   const sources = getSources(repair);
+  const photos = repair.photos.map(({ id, stage, category, publicCaseVisible, storageKey }) => ({
+    id, stage, category, publicCaseVisible, previewable: isR2RepairPhotoKey(storageKey) && storageKey.startsWith(`repairs/${repair.id}/`),
+  }));
+  const usableRepairIds = new Set(photos.filter((photo) => photo.previewable).map(({ id }) => id));
   return {
     caseId: existing?.id ?? null,
     optedOut: repair.photoPostingOptOut,
     sources,
-    photos: repair.photos.map(({ id, stage, category, publicCaseVisible, storageKey }) => ({
-      id, stage, category, publicCaseVisible, previewable: isR2RepairPhotoKey(storageKey) && storageKey.startsWith(`repairs/${repair.id}/`),
-    })),
+    photos,
     savedPhotos: (existing?.images ?? []).filter((image) => image.audience === null).map((image) => ({
       id: image.id, previewable: usableLegacyImage(image),
       needsConfirmation: legacyRepairPhoto(repair, image)?.publicCaseVisible === false,
@@ -195,9 +215,10 @@ export async function getCaseManagement(repairId: number) {
     channels: Object.fromEntries(channels.map((channel) => {
       const columns = channelColumns[channel];
       const draft = existing?.[columns.draft] as ChannelDraft | null | undefined;
-      const { revision, ...content } = draft ?? { ...legacyContent(repair, channel, sources), revision: null };
+      const { revision, stashedPhotoMasks, ...content } = draft ?? { ...legacyContent(repair, channel, sources), revision: null };
+      const stash = stashedPhotoMasks?.filter(({ id }) => usableRepairIds.has(id));
       return [channel, {
-        content,
+        content: { ...content, ...(stash?.length ? { stashedPhotoMasks: stash } : {}) },
         revision,
         status: existing?.[columns.status] ?? "HIDDEN",
         publishedAt: existing?.[columns.date]?.toISOString() ?? null,
@@ -232,7 +253,7 @@ export async function editCaseChannel(repairId: number, edit: ReturnType<typeof 
       const existingRows = await tx.$queryRaw<{ id: number }[]>`
         SELECT "id" FROM "PublicCase" WHERE "repairId" = ${repairId} AND "sourceType" = 'WEB_APP'
         ORDER BY "id" LIMIT 1 FOR UPDATE`;
-      if (edit.action !== "unpublish" && edit.content.photos.length) {
+      if (edit.action !== "unpublish" && (edit.content.photos.length || edit.content.stashedPhotoMasks?.length)) {
         await tx.$queryRaw`SELECT "id" FROM "RepairPhoto" WHERE "repairId" = ${repairId} FOR SHARE`;
       }
       if (edit.action === "publish" && edit.channel === "b2b") {
@@ -260,6 +281,12 @@ export async function editCaseChannel(repairId: number, edit: ReturnType<typeof 
       const { content } = edit;
       if (repair.photoPostingOptOut && content.photos.length) throw new CaseEditError("写真掲載を希望しない案件には写真を設定できません。");
       const byPhoto = new Map(repair.photos.map((photo) => [photo.id, photo]));
+      for (const { id } of content.stashedPhotoMasks ?? []) {
+        const key = byPhoto.get(id)?.storageKey;
+        if (!isR2RepairPhotoKey(key) || !key.startsWith(`repairs/${repairId}/`)) {
+          throw new CaseEditError("下書きに保持した修理写真の所属または保存先を確認できません。");
+        }
+      }
       const legacy = new Map(existing?.images.filter((image) => image.audience === null).map((image) => [image.id, image]));
       const selected = content.photos.map((item) => {
         const image = item.kind === "saved" ? legacy.get(item.id) : undefined;
@@ -276,6 +303,18 @@ export async function editCaseChannel(repairId: number, edit: ReturnType<typeof 
       });
       const sourcePhotos = selected.flatMap(({ photo }) => photo ? [photo.id] : []);
       if (new Set(sourcePhotos).size !== sourcePhotos.length) throw new CaseEditError("同じ写真が複数選択されています。");
+      if (action === "publish") {
+        const maskedIds = new Set(content.photos.filter((photo) => photo.masks?.length).map((photo) => photo.id));
+        if (maskedIds.size && selected.some(({ image, photo }) => image && !photo)) {
+          throw new CaseEditError("元の修理写真を特定できない掲載写真があります。選択を外し、必要な写真は修理写真から選び直してください。");
+        }
+        if (maskedIds.size && existing && !edit.reviewedOtherPhotos && needsOtherPhotoReview(repair, existing, channel, maskedIds)) {
+          const other = channel === "b2c" ? "業者向け（B2B）" : "一般向け（B2C）";
+          throw new CaseEditError(`${other}に同じ修理写真、または元を特定できない写真が公開中です。`
+            + "そちらの公開写真を個別に確認してください。マスクが必要な場合は、先にその公開先で公開を停止してください。"
+            + "今回の更新で別の公開先の写真は変わりません。取得済みの写真は回収できません。", 422);
+        }
+      }
       const publication = buildPublication(content, channel, getSources(repair), []);
       const publicCase = existing ?? await tx.publicCase.create({
         data: {
@@ -299,15 +338,17 @@ export async function editCaseChannel(repairId: number, edit: ReturnType<typeof 
             continue;
           }
           if (!photo) throw new CaseEditError("修理写真が見つかりません。");
-          // Task D can substitute a reviewed derivative at this copy boundary.
-          const existingCopy = previousImages.find((image) => image.sourceRepairPhotoId === photo.id && isR2PublicCasePhotoKey(image.storagePath));
-          if (existingCopy) {
-            publication.imageIds.push(existingCopy.id);
-            continue;
-          }
+          // A source ID alone does not verify the source bytes or the previous mask.
           const storagePath = publicCasePhotoObjectKey(publicCase.id);
           staged.push(storagePath);
-          await copyRepairPhotoObjectToPublicCase(photo.storageKey, storagePath);
+          try {
+            await copyRepairPhotoObjectToPublicCase(photo.storageKey, storagePath, item.masks);
+          } catch (error) {
+            if (error instanceof InvalidPhotoMaskError) {
+              throw new CaseEditError("写真の範囲外にマスクがあります。修理写真を開き、位置やサイズを調整してください。");
+            }
+            throw error;
+          }
           const copy = await tx.publicCaseImage.create({ data: {
             publicCaseId: publicCase.id, audience: columns.audience, sourceRepairPhotoId: photo.id,
             storagePath, altText: "修理事例の写真", reviewStatus: "APPROVED",

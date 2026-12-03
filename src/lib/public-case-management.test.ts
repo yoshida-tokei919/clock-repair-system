@@ -7,14 +7,18 @@ import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
 import * as channels from "./public-case-channels";
 import * as inline from "./public-case-inline-editor";
 import * as projection from "./public-case-projection";
+import * as photoMasks from "./public-case-photo-masks";
+import type { PhotoMask } from "./public-case-photo-masks";
 
 function fixture({ fresh = false, legacy = {}, estimateOnly = false }: {
   fresh?: boolean; legacy?: Record<string, unknown>; estimateOnly?: boolean;
 } = {}) {
   const copied: string[] = [];
+  const copiedMasks: (readonly PhotoMask[] | undefined)[] = [];
   const deleted: string[] = [];
   let optOut = false;
   let failCommit = false;
+  let failCopy = false;
   const storageKey = "repairs/12/202612/ab-cd.jpg";
   const saved = {
     id: 8, publicCaseId: 5, audience: null, storagePath: "https://example.test/legacy.jpg",
@@ -88,13 +92,16 @@ function fixture({ fresh = false, legacy = {}, estimateOnly = false }: {
     "./public-case-channels": channels,
     "./public-case-inline-editor": inline,
     "./public-case-projection": projection,
+    "./public-case-photo-masks": photoMasks,
     "./r2-repair-photos": {
       publicCasePhotoObjectKey: (id: number) => `public-cases/${id}/${randomUUID()}.webp`,
-      isR2RepairPhotoKey: (value: string) => value.startsWith("repairs/"),
+      isR2RepairPhotoKey: (value?: string) => value?.startsWith("repairs/") ?? false,
       isR2PublicCasePhotoKey: (value: string) => value?.startsWith("public-cases/") ?? false,
-      copyRepairPhotoObjectToPublicCase: async (source: string, destination: string) => {
+      copyRepairPhotoObjectToPublicCase: async (source: string, destination: string, masks?: readonly PhotoMask[]) => {
         assert.equal(source, storageKey);
         copied.push(destination);
+        copiedMasks.push(masks);
+        if (failCopy) throw new Error("mock copy failed");
       },
       deleteRepairPhotoObject: async (key: string) => { deleted.push(key); },
     },
@@ -103,14 +110,34 @@ function fixture({ fresh = false, legacy = {}, estimateOnly = false }: {
   const js = transpileModule(source, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText;
   const api = {} as typeof import("./public-case-management");
   new Function("require", "exports", js)((name: string) => modules[name], api);
+  async function readPublicImage(id: number) {
+    const route = readFileSync("src/app/api/public-case-images/[imageId]/route.ts", "utf8");
+    const output = transpileModule(route, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText;
+    const imageModules: Record<string, unknown> = {
+      "next/server": { NextResponse: Response },
+      "@/actions/auth-actions": { checkB2BSession: async () => false },
+      "@/lib/public-case-admin": { hasPublicCaseAdmin: async () => false },
+      "@/lib/public-case-channels": channels,
+      "@/lib/public-case-projection": projection,
+      "@/lib/r2-repair-photos": modules["./r2-repair-photos"],
+      "@/lib/prisma": { prisma: { publicCaseImage: { findUnique: async () => {
+        const image = (record.images as { id: number }[]).find((image) => image.id === id);
+        return image ? { ...image, publicCase: { ...record, sourceType: "WEB_APP" } } : null;
+      } } } },
+    };
+    const imageApi = {} as typeof import("../app/api/public-case-images/[imageId]/route");
+    new Function("require", "exports", output)((name: string) => imageModules[name], imageApi);
+    return imageApi.GET(new Request(`http://local.test/api/public-case-images/${id}`), { params: Promise.resolve({ imageId: String(id) }) });
+  }
   return {
-    api, copied, deleted, record: () => record,
+    api, copied, copiedMasks, deleted, readPublicImage, record: () => record,
     optOut: () => { optOut = true; },
     failCommit: () => { failCommit = true; },
+    failCopy: () => { failCopy = true; },
   };
 }
 
-function edit(channel: "b2c" | "b2b", action: "save" | "publish", revision: string | null, photos: channels.SelectedPhoto[]) {
+function edit(channel: "b2c" | "b2b", action: "save" | "publish", revision: string | null, photos: channels.SelectedPhoto[], reviewedOtherPhotos?: true) {
   return channels.parseCaseEdit({
     channel, action, revision,
     content: {
@@ -118,7 +145,7 @@ function edit(channel: "b2c" | "b2b", action: "save" | "publish", revision: stri
       work: [{ source: "line:9", name: "Work", showPrice: channel === "b2b" }],
       parts: [], photos, mainPhoto: photos[0] ? channels.photoKey(photos[0]) : null,
     },
-    ...(action === "publish" ? { confirmPublicContent: true, confirmNoPhotos: photos.length === 0 } : {}),
+    ...(action === "publish" ? { confirmPublicContent: true, confirmNoPhotos: photos.length === 0, reviewedOtherPhotos } : {}),
   });
 }
 
@@ -243,4 +270,125 @@ test("publication failure cleans staged objects and preserves the prior public c
   assert.equal((f.record().images as unknown[]).length, 1);
   assert.deepEqual(f.deleted, f.copied);
   assert.equal(f.deleted.length, 1);
+});
+
+const mask: PhotoMask = { x: 0.5, y: 0.5, width: 0.2, height: 0.2, angle: 20, color: "black" };
+const maskedPhoto = { ...permittedPhoto, masks: [mask] };
+
+test("deselected masks survive save and reload in their own channel without publishing the photo", async () => {
+  const f = fixture({ fresh: true });
+  const initial = await f.api.getCaseManagement(12);
+  const selected = { ...initial.channels.b2c.content, photos: [maskedPhoto], mainPhoto: "repair:7" };
+  const unchecked = channels.updateCasePhotoSelection(selected, permittedPhoto, false, false);
+  assert.deepEqual(unchecked.photos, []);
+  assert.equal(unchecked.mainPhoto, null);
+  assert.deepEqual(unchecked.stashedPhotoMasks, [{ id: 7, masks: [mask] }]);
+  assert.deepEqual(channels.updateCasePhotoSelection(unchecked, permittedPhoto, true, true), selected);
+
+  const saved = await f.api.editCaseChannel(12, channels.parseCaseEdit({
+    channel: "b2c", action: "save", revision: null, content: unchecked,
+  }));
+  const reloaded = await f.api.getCaseManagement(12);
+  assert.deepEqual(reloaded.channels.b2c.content, unchecked);
+  assert.deepEqual(reloaded.channels.b2b, initial.channels.b2b);
+  const otherSelection = channels.updateCasePhotoSelection(reloaded.channels.b2b.content, permittedPhoto, true, true);
+  assert.deepEqual(otherSelection.photos, [permittedPhoto]);
+  const restored = channels.updateCasePhotoSelection(reloaded.channels.b2c.content, permittedPhoto, true, true);
+  assert.deepEqual(restored, selected);
+  const explicitlyRemoved = { ...restored, photos: [permittedPhoto] };
+  const uncheckedAfterRemoval = channels.updateCasePhotoSelection(explicitlyRemoved, permittedPhoto, false, false);
+  assert.equal(uncheckedAfterRemoval.stashedPhotoMasks, undefined);
+
+  const published = await f.api.editCaseChannel(12, channels.parseCaseEdit({
+    channel: "b2c", action: "publish", revision: saved.revision, content: unchecked,
+    confirmNoPhotos: true, confirmPublicContent: true,
+  }));
+  assert.deepEqual(f.copied, []);
+  const snapshot = channels.readPublication(f.record().b2cPublished)!;
+  assert.deepEqual(snapshot.imageIds, []);
+  assert.doesNotMatch(JSON.stringify(snapshot), /mask|stash/i);
+  const restoredAfterPublish = channels.updateCasePhotoSelection((await f.api.getCaseManagement(12)).channels.b2c.content, permittedPhoto, true, true);
+  await f.api.editCaseChannel(12, channels.parseCaseEdit({
+    channel: "b2c", action: "publish", revision: published.revision, content: restoredAfterPublish, confirmPublicContent: true,
+  }));
+  assert.deepEqual(f.copiedMasks, [[mask]]);
+});
+
+test("the private stash rejects malformed, duplicate and foreign repair photo entries", async () => {
+  const f = fixture({ fresh: true });
+  const initial = (await f.api.getCaseManagement(12)).channels.b2c.content;
+  const entry = { id: 7, masks: [mask] };
+  const parse = (stashedPhotoMasks: unknown, content = initial) => channels.parseCaseEdit({
+    channel: "b2c", action: "save", revision: null, content: { ...content, stashedPhotoMasks },
+  });
+  for (const stash of [[{ ...entry, id: 2147483648 }], [entry, entry], [{ ...entry, masks: [] }],
+    [{ ...entry, masks: [{ ...mask, x: NaN }] }], Array(channels.maxMaskedDraftPhotos + 1).fill(entry)]) {
+    assert.throws(() => parse(stash), /マスク/);
+  }
+  assert.throws(() => parse([entry], { ...initial, photos: [permittedPhoto], mainPhoto: "repair:7" }), /マスク/);
+  await assert.rejects(f.api.editCaseChannel(12, parse([{ ...entry, id: 99 }])), /所属/);
+  assert.deepEqual(f.copied, []);
+});
+
+test("changing a mask creates a new publication ID and revokes the old unmasked and masked IDs", async () => {
+  const f = fixture({ fresh: true });
+  const first = await f.api.editCaseChannel(12, edit("b2c", "publish", null, [permittedPhoto]));
+  const originalIds = channels.readPublication(f.record().b2cPublished)!.imageIds;
+  const second = await f.api.editCaseChannel(12, edit("b2c", "publish", first.revision, [maskedPhoto]));
+  const maskedIds = channels.readPublication(f.record().b2cPublished)!.imageIds;
+  await f.api.editCaseChannel(12, edit("b2c", "publish", second.revision, [
+    { ...maskedPhoto, masks: [{ ...mask, angle: 21 }] },
+  ]));
+  const snapshot = channels.readPublication(f.record().b2cPublished)!;
+  assert.deepEqual(f.copiedMasks, [undefined, [mask], [{ ...mask, angle: 21 }]]);
+  assert.equal(new Set(f.copied).size, 3);
+  assert.deepEqual(f.deleted, f.copied.slice(0, 2));
+  assert.ok([...originalIds, ...maskedIds].every((id) => !snapshot.imageIds.includes(id)));
+  assert.equal((await f.readPublicImage(originalIds[0])).status, 404);
+  assert.equal((await f.readPublicImage(maskedIds[0])).status, 404);
+  assert.deepEqual((f.record().images as { id: number }[]).map(({ id }) => id), snapshot.imageIds);
+  assert.doesNotMatch(JSON.stringify(snapshot), /masks|storagePath|sourceRepairPhoto|repairs\//);
+  assert.equal((await f.api.getCaseManagement(12)).channels.b2c.content.photos[0].masks?.[0].angle, 21);
+});
+
+test("failed masked processing keeps the previous public image and cleans only the staged object", async () => {
+  const f = fixture({ fresh: true });
+  const first = await f.api.editCaseChannel(12, edit("b2c", "publish", null, [permittedPhoto]));
+  const previous = f.record().b2cPublished;
+  const previousImages = f.record().images;
+  f.failCopy();
+  await assert.rejects(f.api.editCaseChannel(12, edit("b2c", "publish", first.revision, [maskedPhoto])), /copy failed/);
+  assert.equal(f.record().b2cPublished, previous);
+  assert.equal(f.record().images, previousImages);
+  assert.deepEqual(f.deleted, [f.copied[1]]);
+  assert.deepEqual(f.copiedMasks, [undefined, [mask]]);
+});
+
+test("the opposite published channel requires separate review and keeps its own unmasked image", async () => {
+  const f = fixture({ fresh: true });
+  await f.api.editCaseChannel(12, edit("b2b", "publish", null, [permittedPhoto]));
+  const business = f.record().b2bPublished;
+  const draft = await f.api.editCaseChannel(12, edit("b2c", "save", null, [maskedPhoto]));
+  await assert.rejects(f.api.editCaseChannel(12, edit("b2c", "publish", draft.revision, [maskedPhoto])), { status: 422 });
+  assert.deepEqual(f.copiedMasks, [undefined]);
+  await f.api.editCaseChannel(12, edit("b2c", "publish", draft.revision, [maskedPhoto], true));
+  assert.equal(f.record().b2bPublished, business);
+  const { b2b, b2c } = (await f.api.getCaseManagement(12)).channels;
+  assert.equal(b2b.content.photos[0].masks, undefined);
+  assert.deepEqual(b2c.content.photos[0].masks, [mask]);
+  assert.deepEqual(f.deleted, []);
+});
+
+test("a legacy publication with an unknown source is flagged and stays available until explicit publish", async () => {
+  const f = fixture({ legacy: {
+    reviewStatus: "APPROVED", showPriceB2c: false,
+    images: [{ id: 8, publicCaseId: 5, audience: null, storagePath: null, url: "https://example.test/legacy.jpg" }],
+  } });
+  await assert.rejects(f.api.editCaseChannel(12, edit("b2b", "publish", null, [maskedPhoto])), { status: 422 });
+  await assert.rejects(f.api.editCaseChannel(12, edit("b2c", "publish", null, [
+    maskedPhoto, { kind: "saved", id: 8, confirmed: true },
+  ])), /元の修理写真を特定できない/);
+  assert.equal(f.record().b2cPublished, null);
+  assert.equal(f.record().b2cPublishStatus, "PUBLISHED");
+  assert.deepEqual(f.copied, []);
 });

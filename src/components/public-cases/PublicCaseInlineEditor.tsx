@@ -2,10 +2,12 @@
 
 import { useId, useState } from "react";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { fieldLimits, includedCaseContent, lineSourceKey, photoKey, type ChannelContent, type EditedLine, type LineSource, type SelectedPhoto } from "@/lib/public-case-channels";
+import { fieldLimits, includedCaseContent, lineSourceKey, maxMaskedDraftPhotos, photoKey, updateCasePhotoSelection, type ChannelContent, type EditedLine, type LineSource, type SelectedPhoto } from "@/lib/public-case-channels";
 import { caseFieldLabels, formatPublicCaseRef, type CaseChannel } from "@/lib/public-case-inline-editor";
 import type { CaseManagementData } from "@/lib/public-case-management";
 import { repairPhotoCategoryLabels, repairPhotoStageLabels } from "@/lib/repair-photo-sharing";
+import type { PhotoMask } from "@/lib/public-case-photo-masks";
+import { PhotoMaskEditor, PhotoMaskPreview } from "./PhotoMaskEditor";
 
 const labels = { ...caseFieldLabels, title: "見出し", body: "説明文" };
 const channelLabels = { b2c: "一般向け（B2C）", b2b: "業者向け（B2B）" };
@@ -66,19 +68,47 @@ function photoUrl(photo: Pick<SelectedPhoto, "kind" | "id">) {
   return photo.kind === "saved" ? `/api/public-case-images/${photo.id}` : `/api/repair-photos/${photo.id}`;
 }
 
-function PhotoThumbnail({ photo, label }: { photo: Pick<SelectedPhoto, "kind" | "id">; label: string }) {
+function PhotoThumbnail({ photo, label, masks = [], onMasksChange, selectionView }: {
+  photo: Pick<SelectedPhoto, "kind" | "id">;
+  label: string;
+  masks?: PhotoMask[];
+  onMasksChange?: (masks: PhotoMask[]) => void;
+  selectionView?: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [before, setBefore] = useState(false);
   const src = photoUrl(photo);
-  return <Dialog>
+  return <Dialog onOpenChange={(opened) => {
+    if (!opened) {
+      setEditing(false);
+      setBefore(false);
+    }
+  }}>
     <DialogTrigger asChild>
       <button type="button" aria-label={`${label}を拡大`} className="block w-full cursor-zoom-in rounded bg-slate-100 focus-visible:ring-2 focus-visible:ring-blue-700">
-        {/* eslint-disable-next-line @next/next/no-img-element -- Use the authorized image endpoint directly. */}
-        <img src={src} alt={label} loading="lazy" className="h-24 w-full rounded object-contain" />
+        <PhotoMaskPreview src={src} label={label} masks={masks} thumbnail />
       </button>
     </DialogTrigger>
-    <DialogContent className="max-w-[min(94vw,64rem)]" aria-describedby={undefined}>
+    <DialogContent className="max-h-[95vh] max-w-[min(94vw,64rem)] overflow-y-auto" aria-describedby={undefined}>
       <DialogTitle>{label}</DialogTitle>
-      {/* eslint-disable-next-line @next/next/no-img-element -- Use the authorized image endpoint directly. */}
-      <img src={src} alt={label} className="max-h-[75vh] w-full object-contain" />
+      {editing && onMasksChange
+        ? <PhotoMaskEditor src={src} label={label} initial={masks} onCancel={() => setEditing(false)}
+          onApply={(next) => { onMasksChange(next); setEditing(false); }} />
+        : <>
+          <PhotoMaskPreview src={src} label={label} masks={masks} before={before} />
+          {masks.length > 0 && <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span>{before ? "元の写真" : "マスク適用後の下書きプレビュー"}</span>
+            <button type="button" className={button} aria-pressed={before} onClick={() => setBefore(!before)}>
+              {before ? "マスク後を表示" : "元の写真を表示"}
+            </button>
+          </div>}
+          {onMasksChange && <button type="button" className="justify-self-start rounded px-2 py-1 text-sm text-slate-600 hover:bg-slate-100"
+            aria-label="マスクを編集" title="マスクを編集" onClick={() => { setBefore(false); setEditing(true); }}>{"\u5199\u771f\u52a0\u5de5"}</button>}
+          {selectionView && photo.kind === "saved" && <p className="text-sm text-slate-700">マスクを設定するには、元の修理写真を選択してください。</p>}
+          {selectionView && photo.kind === "repair" && !onMasksChange && <p className="text-sm text-slate-700">
+            この公開先で写真を選択し、必要な掲載許可を確認するとマスクを編集できます。
+          </p>}
+        </>}
     </DialogContent>
   </Dialog>;
 }
@@ -87,6 +117,8 @@ function PhotoEditor({ data, content, onChange }: {
   data: CaseManagementData; content: ChannelContent; onChange: (next: ChannelContent) => void;
 }) {
   const mainPhotoGroup = useId();
+  const stash = new Map(content.stashedPhotoMasks?.map(({ id, masks }) => [id, masks]));
+  const maskLimitReached = stash.size + content.photos.filter((photo) => photo.masks?.length).length >= maxMaskedDraftPhotos;
   const options = [
     ...data.photos.map((photo, index) => ({
       kind: "repair" as const, id: photo.id,
@@ -103,30 +135,30 @@ function PhotoEditor({ data, content, onChange }: {
   return <fieldset className="space-y-2 rounded border p-3">
     <legend className="font-semibold">掲載写真</legend>
     {data.optedOut && <p className="text-amber-800">お客様は写真掲載を希望していません。</p>}
+    {maskLimitReached && <p className="text-amber-800">下書きに保持できるマスク付き写真は {maxMaskedDraftPhotos} 枚までです。</p>}
     {!options.length && <p>写真がありません。</p>}
     <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
       {options.map((option) => {
         const key = photoKey(option);
         const selected = content.photos.find((photo) => photoKey(photo) === key);
-        const updateSelection = (include: boolean, confirmed: boolean) => {
-          const remaining = content.photos.filter((photo) => photoKey(photo) !== key);
-          const photos = include
-            ? selected ? content.photos.map((photo) => photoKey(photo) === key ? { ...photo, confirmed } : photo)
-              : [...remaining, { kind: option.kind, id: option.id, confirmed }]
-            : remaining;
-          const mainPhoto = photos.some((photo) => photoKey(photo) === content.mainPhoto)
-            ? content.mainPhoto : photos[0] ? photoKey(photos[0]) : null;
-          onChange({ ...content, photos, mainPhoto });
-        };
+        const masks = selected?.masks ?? (option.kind === "repair" ? stash.get(option.id) : undefined);
         const select = (checked: boolean) => {
           if (checked && option.needsConfirmation && !window.confirm(`${option.label} は通常の公開対象外です。この写真の掲載許可を確認しましたか？`)) return;
-          updateSelection(checked, checked && option.needsConfirmation);
+          onChange(updateCasePhotoSelection(content, option, checked, checked && option.needsConfirmation));
         };
         return <div key={key} className="space-y-1 rounded border p-2">
           {option.previewable
-            ? <PhotoThumbnail photo={option} label={option.label} />
+            ? <PhotoThumbnail photo={option} label={option.label} masks={masks} selectionView
+              onMasksChange={selected && option.kind === "repair" && !data.optedOut && (!option.needsConfirmation || selected.confirmed)
+                && (!maskLimitReached || selected.masks?.length)
+                ? (masks) => onChange({ ...content, photos: content.photos.map((photo) => {
+                  if (photoKey(photo) !== key) return photo;
+                  return { kind: photo.kind, id: photo.id, confirmed: photo.confirmed, ...(masks.length ? { masks } : {}) };
+                }) })
+                : undefined} />
             : <p className="text-amber-800">プレビューできません</p>}
           <p>{option.label}</p>
+          {masks?.length ? <p className="text-sm text-slate-700">下書きマスク {masks.length} 件{!selected && "（選択解除中）"}</p> : null}
           <label className="block">
             <input type="checkbox" checked={Boolean(selected)}
               disabled={!selected && (data.optedOut || !option.previewable || content.photos.length >= 30)}
@@ -154,6 +186,7 @@ function CasePreview({ content, channel, data }: { content: ChannelContent; chan
   const photos = [...content.photos].sort((first, second) =>
     Number(photoKey(second) === content.mainPhoto) - Number(photoKey(first) === content.mainPhoto));
   return <section aria-label="公開プレビュー" className="space-y-3 rounded border bg-white p-4">
+    <p className="text-sm text-slate-700">公開プレビュー · 編集中の下書き</p>
     {[fields.brand, fields.model, ref, fields.caliber].some(Boolean) &&
       <p>{[fields.brand, fields.model, ref && `Ref. ${ref}`, fields.caliber && `Cal. ${fields.caliber}`].filter(Boolean).join(" · ")}</p>}
     {fields.title && <h3 className="text-lg font-semibold">{fields.title}</h3>}
@@ -169,7 +202,7 @@ function CasePreview({ content, channel, data }: { content: ChannelContent; chan
     {photos.length > 0 && <div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-4">{photos.map((photo, index) => {
       const options = photo.kind === "saved" ? data.savedPhotos : data.photos;
       return options.some((option) => option.id === photo.id && option.previewable)
-        ? <PhotoThumbnail key={photoKey(photo)} photo={photo} label={`掲載写真 ${index + 1}`} />
+        ? <PhotoThumbnail key={photoKey(photo)} photo={photo} label={`掲載写真 ${index + 1}`} masks={photo.masks} />
         : <p key={photoKey(photo)} className="text-amber-800">プレビューできません</p>;
     })}</div>}
   </section>;
@@ -215,20 +248,29 @@ export function PublicCaseInlineEditor({ repairId, initialStatuses }: {
     const confirmNoPhotos = action === "publish" && !content.photos.length;
     if (action === "publish") {
       const detail = confirmNoPhotos ? "写真なしで公開します。" : "選択した写真を公開します。";
-      if (!window.confirm(`${channelLabels[channel]}に${detail}\n個人情報や内部情報が含まれていないことを確認しましたか？`)) return;
+      const masked = content.photos.some((photo) => photo.masks?.length);
+      const privacy = masked ? "\n以前に取得・保存された写真は回収できません。" : "";
+      if (!window.confirm(`${channelLabels[channel]}に${detail}\n個人情報や内部情報が含まれていないことを確認しましたか？${privacy}`)) return;
     }
     if (action === "unpublish" && !window.confirm(`${channelLabels[channel]}の公開を停止しますか？`)) return;
     setBusy(true);
     setMessage("");
     try {
-      const response = await fetch(endpoint, {
+      const send = (reviewedOtherPhotos?: true) => fetch(endpoint, {
         method: "PATCH", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           channel, action, revision, ...(action === "unpublish" ? {} : { content }),
-          ...(action === "publish" ? { confirmNoPhotos, confirmPublicContent: true } : {}),
+          ...(action === "publish" ? { confirmNoPhotos, confirmPublicContent: true, reviewedOtherPhotos } : {}),
         }),
       });
-      const result = await response.json();
+      let response = await send();
+      let result = await response.json();
+      if (action === "publish" && response.status === 422) {
+        setMessage(result.error);
+        if (!window.confirm(`${result.error}\n別の公開先の写真を確認済みで、今回の公開先だけを更新しますか？`)) return;
+        response = await send(true);
+        result = await response.json();
+      }
       if (!response.ok) {
         setConflict(response.status === 409);
         throw new Error(result.error);
@@ -283,7 +325,7 @@ export function PublicCaseInlineEditor({ repairId, initialStatuses }: {
       {(["work", "parts"] as const).map((kind) => <LineEditor key={kind} kind={kind} lines={state.content[kind]}
         work={state.content.work} sources={data.sources} channel={channel}
         onChange={(lines) => change({ ...state.content, [kind]: lines })} />)}
-      <PhotoEditor data={data} content={state.content} onChange={change} />
+      <PhotoEditor key={channel} data={data} content={state.content} onChange={change} />
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} aria-expanded={preview} onClick={() => setPreview(!preview)}>公開プレビュー</button>
         <button type="button" className={button} onClick={() => void submit("save")}>下書き保存</button>
@@ -292,7 +334,7 @@ export function PublicCaseInlineEditor({ repairId, initialStatuses }: {
         </button>
         {state.status === "PUBLISHED" && <button type="button" className={button} onClick={() => void submit("unpublish")}>公開停止</button>}
       </div>
-      {preview && <CasePreview content={state.content} channel={channel} data={data} />}
+      {preview && <CasePreview key={channel} content={state.content} channel={channel} data={data} />}
     </fieldset>}
   </div>;
 }
