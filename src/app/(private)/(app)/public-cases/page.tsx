@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getServerSession } from "next-auth";
+import { PublicCaseInlineEditor } from "@/components/public-cases/PublicCaseInlineEditor";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { buildCandidateWhere, classifyCandidate, parseCandidateFilters } from "@/lib/public-case-candidates";
-import { repairPhotoCategoryLabels, repairPhotoStageLabels } from "@/lib/repair-photo-sharing";
 
 export const dynamic = "force-dynamic";
 const pageSize = 20;
@@ -51,9 +51,8 @@ export default async function PublicCaseCandidatesPage({ searchParams }: {
         repairWorkAction: { select: { name: true } },
         targetPartName: { select: { key: true } },
       } },
-      photos: { select: { id: true, stage: true, category: true } },
-      publicCases: { where: { sourceType: "WEB_APP" }, select: { id: true, reviewStatus: true,
-        b2bPublishStatus: true, b2cPublishStatus: true }, take: 1 },
+      _count: { select: { photos: true } },
+      publicCases: { where: { sourceType: "WEB_APP" }, select: { reviewStatus: true }, take: 1 },
     },
   });
   const href = (next: Partial<{ page: number; order: string; work: string; customer: string; partner: string }>) => {
@@ -92,12 +91,11 @@ export default async function PublicCaseCandidatesPage({ searchParams }: {
           <span>納品 {row.deliveryDateActual?.toLocaleDateString("ja-JP", { timeZone: "Asia/Tokyo" }) || "日付未記録"}</span>
           <span>{classification.group === "oh" ? "OH・ムーブメント交換" : classification.group === "battery" ? "電池交換のみ" : classification.group === "limited" ? "部分修理" : "未分類"}</span>
           {classification.ambiguous && <span className="text-amber-700">分類要確認</span>}
-          {draft && <Link href={`/public-cases/${draft.id}`} className="text-blue-700 underline">下書き・{draft.reviewStatus}</Link>}</div>
+          {draft && <span>下書き・{draft.reviewStatus}</span>}</div>
         <p className="mt-2">{row.watch.brand.nameJp || row.watch.brand.name} · {row.watch.model?.nameJp || row.watch.model?.name || row.watch.modelNameInput || "モデル未登録"} · Ref {row.watch.reference?.name || "—"} · Case Ref {row.watch.caseReference?.name || "—"} · Cal {row.movementCaliber?.name || row.baseMovementCaliber?.name || row.watch.caliber?.name || "—"}</p>
         <p className="mt-1">作業: {workNames.join("、") || "—"} · 部品: {partNames.join("、") || "—"}</p>
-        <p className="mt-1 text-gray-600">写真候補 {row.photos.length} 件 {row.photos.length ? `(${row.photos.map(({ stage, category }) => stage
-          ? `${repairPhotoStageLabels[stage]} / ${repairPhotoCategoryLabels[category]}`
-          : repairPhotoCategoryLabels[category]).join("、")})` : ""}</p>
+        <p className="mt-1 text-gray-600">修理写真 {row._count.photos} 件</p>
+        <PublicCaseInlineEditor repairId={row.id} />
       </article>;
     })}</div>
     <div className="flex gap-4">{page > 1 && <Link className="text-blue-700 underline" href={href({ page: page - 1 })}>前へ</Link>}{page < pages && <Link className="text-blue-700 underline" href={href({ page: page + 1 })}>次へ</Link>}</div>
