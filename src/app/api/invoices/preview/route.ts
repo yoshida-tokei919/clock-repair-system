@@ -35,7 +35,8 @@ export async function GET(req: NextRequest) {
         include: {
             watch: { include: { brand: true, model: true, reference: true } },
             estimate: { include: { items: true } },
-            deliveryNote: { select: { id: true, slipNumber: true, issuedDate: true, shippingFee: true } },
+            deliveryNote: { select: { id: true, slipNumber: true, issuedDate: true, shippingFee: true, goodsSubtotalAmount: true,
+                _count: { select: { repairs: true } } } },
         },
         orderBy: { deliveryNoteId: "asc" },
     });
@@ -54,6 +55,8 @@ export async function GET(req: NextRequest) {
             slipNumber: r.deliveryNote?.slipNumber || r.inquiryNumber,
             deliveryNoteId: r.deliveryNote?.id ?? null,
             shippingFee: r.deliveryNote?.shippingFee ?? null,
+            goodsSubtotalAmount: r.deliveryNote?.goodsSubtotalAmount ?? 0,
+            deliveryRepairCount: r.deliveryNote?._count.repairs ?? 0,
             watch: {
                 brand: r.watch.brand?.nameJp || r.watch.brand?.name || "",
                 model: r.watch.model?.name || "",

@@ -8,13 +8,16 @@ import { useRouter } from "next/navigation";
 import { repairCommentsUrl } from "@/lib/repair-comments";
 import { useToast } from "@/components/ui/use-toast";
 import { generateBulkDocument, previewBulkInvoiceAllocations } from "@/actions/document-actions";
-import { invoiceAmountsWithDiscount, percentInputToBps } from "@/lib/b2b-invoice-discount";
+import { percentInputToBps } from "@/lib/b2b-invoice-discount";
+import { invoiceAmountsWithGoods } from "@/lib/b2b-delivery-goods";
 import { useAutoRefreshOnReturn } from "@/hooks/use-auto-refresh-on-return";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { IssuedDateDialog } from "@/components/documents/IssuedDateDialog";
 import { formatIssuedDate } from "@/lib/document-issued-date";
 import { DeliveryIssueDialog } from "@/components/documents/DeliveryIssueDialog";
 import type { DeliveryShippingInput } from "@/lib/delivery-shipping";
+import type { DeliveryGoodsItem } from "@/lib/b2b-delivery-goods";
+import { commonEstimateMode, sumCustomerLines } from "@/lib/pricing-tax";
 import type { CustomerDefaultShipping } from "@/lib/customer-default-shipping";
 import type { RepairTagReleasePreview } from "@/lib/repair-tag-release";
 import type { BulkDeliveryPreview } from "@/lib/repair-bulk-delivery";
@@ -60,8 +63,30 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
     const { toast } = useToast();
     const [isGenerating, setIsGenerating] = useState(false);
     const [issueType, setIssueType] = useState<"delivery" | "estimate" | "warranty" | null>(null);
+    const deliveryRepairs = useMemo(() => {
+        if (issueType !== "delivery") return null;
+        const selected = repairs.filter(repair => selectedIds.includes(repair.id));
+        try {
+            return {
+                lineSum: sumCustomerLines(selected.flatMap(repair => repair.estimate?.items ?? [])),
+                mode: commonEstimateMode(selected),
+                canAddGoods: selected.every(repair => repair.deliveryNoteId === null && repair.invoiceId === null),
+            };
+        } catch {
+            return null;
+        }
+    }, [issueType, repairs, selectedIds]);
     const [invoiceIssueDate, setInvoiceIssueDate] = useState("");
     const [invoiceDateEdited, setInvoiceDateEdited] = useState(false);
+    const bulkInvoiceAmounts = invoicePreview?.map(group => {
+        const rate = invoiceDiscountRates[group.customerId];
+        if (group.isB2C || rate === "" || rate == null || !Number.isInteger(rate) || rate < 0 || rate > 10000) return null;
+        try {
+            return { amounts: invoiceAmountsWithGoods(group.lineSum, group.goodsSubtotal, group.shippingFeeAmount, group.pricingTaxMode, rate, group.goodsTax) };
+        } catch (error) {
+            return { error: error instanceof Error ? error.message : "請求金額を確認してください" };
+        }
+    }) ?? [];
     useAutoRefreshOnReturn({
         refreshOnMount: false,
         refreshOnFocus: false,
@@ -196,12 +221,12 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
         }
     };
 
-    const handleBulkAction = async (type: "delivery" | "estimate" | "invoice" | "warranty", issueDate?: string, allocations?: Record<number, { paymentId: number; allocatedAmount: number }[]>, shipping?: DeliveryShippingInput) => {
+    const handleBulkAction = async (type: "delivery" | "estimate" | "invoice" | "warranty", issueDate?: string, allocations?: Record<number, { paymentId: number; allocatedAmount: number }[]>, shipping?: DeliveryShippingInput, goods?: DeliveryGoodsItem[]) => {
         if (selectedIds.length === 0) return;
         setIsGenerating(true);
         try {
             const result = await generateBulkDocument(selectedIds, type, allocations, issueDate, shipping,
-                type === "invoice" ? Object.fromEntries(Object.entries(invoiceDiscountRates).filter(([, rate]) => rate !== "").map(([id, rate]) => [id, Number(rate)])) : undefined);
+                type === "invoice" ? Object.fromEntries(Object.entries(invoiceDiscountRates).filter(([, rate]) => rate !== "").map(([id, rate]) => [id, Number(rate)])) : undefined, goods);
             if (result.success) {
                 setIssueType(null);
                 setInvoicePreview(null);
@@ -360,10 +385,11 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
                     <DialogHeader><DialogTitle>請求書と前受金の充当を確認</DialogTitle></DialogHeader>
                     <label className="text-sm">発行日（日本時間）<input type="date" className="ml-2 rounded border px-2 py-1" value={invoiceIssueDate} onChange={event => { setInvoiceIssueDate(event.target.value); setInvoiceDateEdited(true); }} /></label>
                     <div className="space-y-5 text-sm">
-                        {invoicePreview?.map(group => {
+                        {invoicePreview?.map((group, index) => {
                             const applied = group.payments.reduce((sum, payment) => sum + (requestedAllocations[group.customerId]?.[payment.id] ?? 0), 0);
                              const rate = invoiceDiscountRates[group.customerId];
-                             const amounts = group.isB2C || rate === "" || rate == null || !Number.isInteger(rate) || rate < 0 || rate > 10000 ? null : invoiceAmountsWithDiscount(group.lineSum, group.shippingFeeAmount, group.pricingTaxMode as "EXCLUSIVE" | "INCLUSIVE", rate);
+                             const amounts = bulkInvoiceAmounts[index]?.amounts;
+                             const amountError = bulkInvoiceAmounts[index]?.error;
                              return <section key={group.customerId} className="space-y-2 rounded border p-3">
                                 <h3 className="font-semibold">{group.customerName}（{group.isB2C ? "一般" : "業者"}）</h3>
                                 <p>修理: {group.repairs.map(repair => repair.inquiryNumber).join("、")}</p>
@@ -371,7 +397,9 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
                                      {group.preOctoberDeliveryCount > 0 && <p className="rounded bg-amber-50 p-2 text-amber-900">2026年9月以前の納品 {group.preOctoberDeliveryCount}件。旧2%の適用を納品日と契約条件で確認してください。<button type="button" className="ml-2 underline" onClick={() => setInvoiceDiscountRates(previous => ({ ...previous, [group.customerId]: 200 }))}>2%を設定</button></p>}
                                      {amounts && <p>割引前小計 ¥{amounts.discountBasisAmount.toLocaleString()} − 割引 ¥{amounts.discountAmount.toLocaleString()} = 割引後小計 ¥{amounts.totalAmount.toLocaleString()} / 消費税 ¥{amounts.taxAmount.toLocaleString()} / 送料 ¥{amounts.shippingFeeAmount.toLocaleString()}</p>}
                                  </>}
-                                 <p>請求総額（修理税込・送料込）: ¥{(amounts?.grossTotalAmount ?? group.gross).toLocaleString()}</p>
+                                 {group.goodsSubtotal > 0 && <p>物品（税抜） ¥{group.goodsSubtotal.toLocaleString()}（割引前小計に含む）</p>}
+                                 {amountError ? <p className="text-red-700">{amountError}</p>
+                                    : <p>請求総額（税込・送料込）: ¥{(amounts?.grossTotalAmount ?? group.gross).toLocaleString()}</p>}
                                 {group.isB2C && <>
                                     <p>受領済み前受金: ¥{group.receivedPrepaymentAmount.toLocaleString()}</p>
                                     <p>利用可能前受金: ¥{group.availablePrepaymentAmount.toLocaleString()}</p>
@@ -396,7 +424,7 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
                         })}
                     </div>
                     <DialogFooter><Button variant="outline" onClick={() => setInvoicePreview(null)} disabled={isGenerating}>戻る</Button>
-                         <Button onClick={confirmInvoice} disabled={isGenerating || !invoiceIssueDate || invoicePreview?.some(group => {
+                         <Button onClick={confirmInvoice} disabled={isGenerating || !invoiceIssueDate || bulkInvoiceAmounts.some(result => result?.error) || invoicePreview?.some(group => {
                              const rate = invoiceDiscountRates[group.customerId];
                              if (!group.isB2C && (rate === "" || !Number.isInteger(rate) || rate < 0 || rate > 10000)) return true;
                             const amounts = group.payments.map(payment => requestedAllocations[group.customerId]?.[payment.id] ?? 0);
@@ -407,7 +435,7 @@ export function RepairsTableClient({ repairs }: RepairsTableClientProps) {
             </Dialog>
             <IssuedDateDialog open={issueType === "estimate" || issueType === "warranty"} title={`${issueType === "estimate" ? "見積書" : "保証書"}の発行を確認`} busy={isGenerating}
                 onClose={() => setIssueType(null)} onConfirm={date => { if (issueType) void handleBulkAction(issueType, date); }} />
-            <DeliveryIssueDialog open={issueType === "delivery"} busy={isGenerating} customerType={deliveryCustomerDefault ? "business" : null} customerDefault={deliveryCustomerDefault} onClose={() => setIssueType(null)} onConfirm={(date, shipping) => void handleBulkAction("delivery", date, undefined, shipping)} />
+            <DeliveryIssueDialog open={issueType === "delivery"} busy={isGenerating} repairs={deliveryRepairs} customerType={deliveryCustomerDefault ? "business" : null} customerDefault={deliveryCustomerDefault} onClose={() => setIssueType(null)} onConfirm={(date, shipping, goods) => void handleBulkAction("delivery", date, undefined, shipping, goods)} />
             <Dialog open={!!activeMessage} onOpenChange={(open) => !open && setActiveMessage(null)}>
                 <DialogContent>
                     <DialogHeader>

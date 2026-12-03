@@ -7,6 +7,7 @@ import { displayIssuedDate, formatIssuedDate } from "@/lib/document-issued-date"
 import { DeliveryShippingEditor } from "@/components/documents/DeliveryShippingEditor";
 import { sumCustomerLines } from "@/lib/pricing-tax";
 import { HistoricalRefundPanel } from "@/components/documents/HistoricalRefundPanel";
+import { deliveryAmountsWithGoods, validateDeliveryGoods } from "@/lib/b2b-delivery-goods";
 
 export const dynamic = "force-dynamic";
 
@@ -30,9 +31,22 @@ export default async function DeliveryDocumentPage({ params }: { params: Promise
     });
 
     if (!note) return notFound();
+    let goods: ReturnType<typeof validateDeliveryGoods>;
+    try { goods = validateDeliveryGoods(note.goodsItems); } catch { return <div className="p-6 text-red-700">保存済み物品明細を確認できません。</div>; }
+    if (goods.subtotal !== note.goodsSubtotalAmount || (note.customer.type !== "business" && goods.items.length > 0)) return <div className="p-6 text-red-700">保存済み物品金額が一致しません。</div>;
     const currentLineSum = sumCustomerLines(note.repairs.flatMap(repair => repair.estimate?.items ?? []));
     const issuedLineSum = note.totalAmount + (note.pricingTaxMode === "INCLUSIVE" ? note.taxAmount : 0);
-    if (currentLineSum !== issuedLineSum) {
+    let amountsMatch = currentLineSum === issuedLineSum;
+    if (goods.items.length > 0) {
+        try {
+            if (note.pricingTaxMode !== "INCLUSIVE" && note.pricingTaxMode !== "EXCLUSIVE") throw new Error("税表示方式を確認してください");
+            const amounts = deliveryAmountsWithGoods(currentLineSum, goods.subtotal, note.shippingFee ?? 0, note.pricingTaxMode);
+            amountsMatch = amounts.totalAmount === note.totalAmount && amounts.taxAmount === note.taxAmount;
+        } catch {
+            amountsMatch = false;
+        }
+    }
+    if (!amountsMatch) {
         return <div className="p-6 text-red-700">発行時の納品額と現在の明細が一致しません。保存済み帳票を確認してください。</div>;
     }
     const [snapshotCount, linkedCount] = await Promise.all([
@@ -82,6 +96,8 @@ export default async function DeliveryDocumentPage({ params }: { params: Promise
             address: note.customer.address || undefined
         },
         jobs: jobs,
+        goodsItems: goods.items,
+        goodsSubtotalAmount: goods.subtotal,
         taxRate: 0.1,
         pricingTaxMode: note.pricingTaxMode,
         subtotalAmount: note.totalAmount,

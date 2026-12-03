@@ -1933,6 +1933,8 @@ model DeliveryNote {
   
   totalAmount  Int      @default(0) // Cache for speed
   taxAmount    Int      @default(0)
+  goodsItems   Json     @default("[]") // Issued, manually entered B2B goods snapshot
+  goodsSubtotalAmount Int @default(0) // Tax-exclusive JPY
   pricingTaxMode String @default("EXCLUSIVE")
   shippingCarrierCode String?
   shippingServiceCode String?
@@ -2223,6 +2225,7 @@ model InvoiceRepairSnapshot {
   deliveryIssuedDate DateTime?
   deliveryDateActual DateTime?
   subtotalAmount    Int // Net allocation; inclusive tax is allocated by cumulative gross in repair ID order
+  goodsSubtotalAmount Int @default(0) // Goods from this delivery note, once on its first repair row
   grossAmount       Int? // Final taxable displayed repair amount; NULL for legacy exclusive rows
   deliveryShippingFee Int @default(0)
   createdAt         DateTime @default(now())

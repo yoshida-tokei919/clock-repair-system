@@ -43,7 +43,7 @@ export default async function RepairsPage({
                     caseReference: { select: { name: true } },
                 }
             },
-            estimate: { select: { totalAmount: true, items: { orderBy: { id: "asc" }, select: { id: true, itemName: true, quantity: true, unitPrice: true, b2cDisplayNameSnapshot: true } } } },
+            estimate: { select: { totalAmount: true, pricingTaxMode: true, items: { orderBy: { id: "asc" }, select: { id: true, itemName: true, quantity: true, unitPrice: true, b2cDisplayNameSnapshot: true } } } },
             logs: { where: { status: "承認待ち" }, orderBy: [{ changedAt: "desc" }, { id: "desc" }], take: 1, select: { changedAt: true } },
             deliveryNote:     { select: { id: true, slipNumber: true } },
             invoice:          { select: { id: true, invoiceNumber: true } },

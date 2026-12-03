@@ -14,8 +14,10 @@ import { b2bPaymentDueDate, billingMonthBounds, isB2BBillingRepairEligible, pars
 import { resolveIssuedDate } from "@/lib/document-issued-date";
 import { nextB2BSourceInvoiceNumber, resolveInvoiceRecipientForIssue } from "@/lib/invoice-recipient";
 import { commonEstimateMode } from "@/lib/pricing-tax";
-import { invoiceAmountsWithDiscount, resolveDiscountBps, parseDiscountBps } from "@/lib/b2b-invoice-discount";
+import { resolveDiscountBps, parseDiscountBps } from "@/lib/b2b-invoice-discount";
 import { allocateHistoricalRefunds, historicalRefundAllocationSelect } from "@/lib/b2b-historical-refund-allocation";
+import { goodsAmountsForNotes, invoiceAmountsWithGoods } from "@/lib/b2b-delivery-goods";
+import { lockInvoiceDeliverySelection } from "@/lib/invoice-delivery-selection";
 
 // GET /api/invoices — 請求書一覧
 export async function GET() {
@@ -117,7 +119,7 @@ export async function POST(req: NextRequest) {
         where: { id: { in: uniqueRepairIds } },
         include: {
             estimate: { include: { items: true } },
-            deliveryNote: { select: { id: true, slipNumber: true, issuedDate: true, customerId: true, shippingFee: true, pricingTaxMode: true } },
+            deliveryNote: { select: { id: true, slipNumber: true, issuedDate: true, customerId: true, shippingFee: true, pricingTaxMode: true, goodsSubtotalAmount: true } },
         },
     });
 
@@ -149,13 +151,9 @@ export async function POST(req: NextRequest) {
         if (!isB2C && (!discount || !latestCustomer)) throw new Error("請求割引設定を確認できません");
         const effectiveDiscountBps = isB2C ? null : resolveDiscountBps(discountRateBps,
             latestCustomer!.invoiceDiscountOverrideBps, discount!.standardRateBps);
-        for (const note of [...new Map(repairs.filter(repair => repair.deliveryNote).map(repair => [repair.deliveryNote!.id, repair.deliveryNote!])).values()].sort((a, b) => a.id - b.id)) {
-            const [locked] = await tx.$queryRaw<{ issuedDate: Date; shippingFee: number | null }[]>`
-                SELECT "issuedDate", "shippingFee" FROM "DeliveryNote" WHERE "id" = ${note.id} FOR UPDATE`;
-            if (!locked || locked.issuedDate.getTime() !== note.issuedDate.getTime() || locked.shippingFee !== note.shippingFee) {
-                throw new Error("納品書の発行日または送料が変更されました。再読み込みしてください");
-            }
-        }
+        if (source.type !== "business" && repairs.some(r => (r.deliveryNote?.goodsSubtotalAmount ?? 0) > 0)) throw new Error("物品付き納品書は法人請求のみ利用できます");
+        await lockInvoiceDeliverySelection(tx, customerId, repairs);
+        const goods = goodsAmountsForNotes(repairs);
         let newSeq: number;
         let invoiceNumber: string;
 
@@ -174,7 +172,7 @@ export async function POST(req: NextRequest) {
                 customerId,
                 billingCustomerId,
                 ...(isB2C ? calculateIssuedInvoiceAmounts(subtotal, aggregateDeliveryShipping(repairs), pricingTaxMode)
-                    : invoiceAmountsWithDiscount(subtotal, aggregateDeliveryShipping(repairs), pricingTaxMode, effectiveDiscountBps!)),
+                    : invoiceAmountsWithGoods(subtotal, goods.subtotal, aggregateDeliveryShipping(repairs), pricingTaxMode, effectiveDiscountBps!, goods.tax)),
                 pricingTaxMode,
                 billingMonth: isB2C ? null : billingMonth,
                 paymentDueDate: isB2C ? getB2CPaymentDueDate() : b2bPaymentDueDate(billingMonth!),

@@ -7,7 +7,7 @@ import { ConsolidatedInvoicePanel } from "@/components/invoices/ConsolidatedInvo
 import { PostalInvoiceBatchPrint } from "@/components/invoices/PostalInvoiceBatchPrint";
 import { b2bPaymentDueDate, parseBillingMonth } from "@/lib/b2b-billing-month";
 import { IssuedDateDialog } from "@/components/documents/IssuedDateDialog";
-import { summarizeB2BInvoicePreview } from "@/lib/b2b-invoice-preview";
+import { fullGoodsNoteSelectionMessage, incompleteGoodsNoteIds, summarizeB2BInvoicePreview } from "@/lib/b2b-invoice-preview";
 import { percentInputToBps } from "@/lib/b2b-invoice-discount";
 import B2BDiscountSettings from "@/components/invoices/B2BDiscountSettings";
 import OctoberCorrection from "@/components/invoices/OctoberCorrection";
@@ -29,6 +29,8 @@ type PreviewRepair = {
     slipNumber: string;
     deliveryNoteId: number | null;
     shippingFee: number | null;
+    goodsSubtotalAmount?: number;
+    deliveryRepairCount?: number;
     watch: { brand: string; model: string; ref: string };
     subtotal: number;
     pricingTaxMode?: string;
@@ -193,12 +195,20 @@ export default function InvoicesPage() {
     }
 
     const selectedPreviews = previews?.filter((r) => selectedIds.has(r.id)) || [];
+    const goodsNotes = new Map(selectedPreviews.filter(row => row.goodsSubtotalAmount && row.deliveryNoteId !== null)
+        .map(row => [row.deliveryNoteId, row]));
+    const incompleteGoodsNotes = incompleteGoodsNoteIds(selectedPreviews);
     const selectedModes = new Set(selectedPreviews.map(row => row.pricingTaxMode ?? "EXCLUSIVE"));
     const mixedModes = selectedModes.size > 1;
     const validDiscountRate = discountRateBps !== "" && Number.isInteger(discountRateBps) && discountRateBps >= 0 && discountRateBps <= 10000;
-    const summary = summarizeB2BInvoicePreview(mixedModes ? [] : selectedPreviews, validDiscountRate ? discountRateBps : 0);
+    let summaryError = "";
+    let summary = summarizeB2BInvoicePreview([]);
+    if (!mixedModes) {
+        try { summary = summarizeB2BInvoicePreview(selectedPreviews, validDiscountRate ? discountRateBps : 0); }
+        catch (error) { summaryError = error instanceof Error ? error.message : "請求金額を確認してください"; }
+    }
     const { subtotal, discountBasisAmount, discountAmount, netSubtotal, tax, shippingFeeAmount, unconfirmedNoteIds } = summary;
-    const total = mixedModes || !validDiscountRate ? null : summary.total;
+    const total = mixedModes || !validDiscountRate || summaryError ? null : summary.total;
     const inclusivePreview = selectedModes.has("INCLUSIVE");
     const preOctoberDeliveries = selectedPreviews.filter(row => new Date(row.deliveryDate).getTime() < Date.parse("2026-09-30T15:00:00Z"));
 
@@ -404,12 +414,16 @@ export default function InvoicesPage() {
                                             2026年9月以前の納品が{preOctoberDeliveries.length}件あります。旧割引率2%の対象か、納品日と契約条件を確認してください。対象月だけで税・割引条件を確定しないでください。
                                             <button type="button" className="ml-2 underline" onClick={() => setDiscountRateBps(200)}>この請求書に2%を設定</button>
                                         </div>}
-                                        <div className="mt-3 bg-gray-50 rounded-lg px-4 py-3 text-sm">
-                                            <div className="flex justify-between text-gray-500">
-                                                 <span>{inclusivePreview ? "元の明細計（税込）" : "割引前小計（税抜）"}（{selectedIds.size}件）</span>
-                                                <span>¥{(inclusivePreview ? subtotal : discountBasisAmount).toLocaleString()}</span>
-                                            </div>
-                                            {inclusivePreview && <div className="flex justify-between text-gray-500"><span>割引前小計（税抜）</span><span>¥{discountBasisAmount.toLocaleString()}</span></div>}
+                                        {!summaryError && <div className="mt-3 bg-gray-50 rounded-lg px-4 py-3 text-sm">
+                                            {(inclusivePreview || goodsNotes.size > 0) && <div className="flex justify-between text-gray-500">
+                                                <span>修理明細計（{inclusivePreview ? "税込" : "税抜"}・{selectedIds.size}件）</span>
+                                                <span>¥{subtotal.toLocaleString()}</span>
+                                            </div>}
+                                            {[...goodsNotes.values()].map(note => <div key={note.deliveryNoteId} className="flex justify-between text-gray-500">
+                                                <span>{note.slipNumber} 物品（税抜）</span>
+                                                <span>¥{note.goodsSubtotalAmount!.toLocaleString()}</span>
+                                            </div>)}
+                                            <div className="flex justify-between text-gray-500"><span>割引前小計（税抜）</span><span>¥{discountBasisAmount.toLocaleString()}</span></div>
                                             <label className="flex justify-between text-gray-500">請求書の割引率（%）
                                                 <input type="number" min="0" max="100" step="0.01" className="w-24 rounded border px-2 text-right" value={discountRateBps === "" || !Number.isFinite(discountRateBps) ? "" : discountRateBps / 100}
                                                     onChange={e => setDiscountRateBps(percentInputToBps(e.target.value))} />
@@ -421,7 +435,7 @@ export default function InvoicesPage() {
                                                 <span>割引後小計（税抜）</span><span>¥{netSubtotal.toLocaleString()}</span>
                                             </div>
                                             <div className="flex justify-between text-gray-500">
-                                                 <span>{inclusivePreview ? "内消費税（10%）" : "消費税（10%）"}</span>
+                                                 <span>{inclusivePreview && goodsNotes.size === 0 ? "内消費税（10%）" : "消費税（10%）"}</span>
                                                 <span>¥{tax.toLocaleString()}</span>
                                             </div>
                                             <div className="flex justify-between text-gray-500">
@@ -432,8 +446,10 @@ export default function InvoicesPage() {
                                                 <span>合計請求額</span>
                                                 <span>{total === null ? "未確定" : `¥${total.toLocaleString()}`}</span>
                                             </div>
-                                        </div>
+                                        </div>}
+                                        {summaryError && <p className="mt-3 text-sm text-red-700">{summaryError}</p>}
                                         {mixedModes && <p className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">税表示方式が異なる見積は同じ請求書にまとめられません。</p>}
+                                        {incompleteGoodsNotes.length > 0 && <p className="mt-3 text-sm text-amber-900">{fullGoodsNoteSelectionMessage}。 {incompleteGoodsNotes.map(id => goodsNotes.get(id)?.slipNumber).join("、")}</p>}
                                         {!validDiscountRate && <p className="mt-3 text-sm text-red-600">割引率は0〜100%の0.01%単位で入力してください。</p>}
                                         {unconfirmedNoteIds.length > 0 && <p className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
                                             選択中の納品書の送料が未確定です。先に送料を確定してください: {unconfirmedNoteIds.map((id, index) => <span key={id}>{index > 0 ? "、" : ""}<Link className="underline" href={`/documents/delivery/${id}`}>納品書 #{id}</Link></span>)}

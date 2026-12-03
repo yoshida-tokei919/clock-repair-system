@@ -33,6 +33,7 @@ function buildInvoicePdfData(invoice: NonNullable<Awaited<ReturnType<typeof find
       date: Date;
       repairCount: number;
       amount: number;
+      hasGoods: boolean;
     }
   >();
 
@@ -47,14 +48,18 @@ function buildInvoicePdfData(invoice: NonNullable<Awaited<ReturnType<typeof find
     const existing = deliveryGroups.get(groupKey);
     if (existing) {
       existing.repairCount += 1;
-      existing.amount += invoicePdfRepairAmount(row, invoice.pricingTaxMode as "EXCLUSIVE" | "INCLUSIVE");
+      existing.hasGoods ||= row.goodsSubtotalAmount > 0;
+      existing.amount += invoicePdfRepairAmount(row, invoice.pricingTaxMode as "EXCLUSIVE" | "INCLUSIVE") +
+        row.goodsSubtotalAmount + (invoice.pricingTaxMode === "INCLUSIVE" ? Math.floor(row.goodsSubtotalAmount / 10) : 0);
       if (groupDate < existing.date) existing.date = groupDate;
     } else {
       deliveryGroups.set(groupKey, {
         slipNumber: row.deliverySlipNumber || "未紐付け",
         date: groupDate,
         repairCount: 1,
-        amount: invoicePdfRepairAmount(row, invoice.pricingTaxMode as "EXCLUSIVE" | "INCLUSIVE"),
+        hasGoods: row.goodsSubtotalAmount > 0,
+        amount: invoicePdfRepairAmount(row, invoice.pricingTaxMode as "EXCLUSIVE" | "INCLUSIVE") +
+          row.goodsSubtotalAmount + (invoice.pricingTaxMode === "INCLUSIVE" ? Math.floor(row.goodsSubtotalAmount / 10) : 0),
       });
     }
   }
@@ -64,7 +69,7 @@ function buildInvoicePdfData(invoice: NonNullable<Awaited<ReturnType<typeof find
     .map((group) => ({
       date: displayIssuedDate(group.date),
       slipNumber: group.slipNumber,
-      description: `${group.repairCount}点`,
+      description: `${group.repairCount}点${group.hasGoods ? "・物品" : ""}`,
       amount: group.amount,
     }));
 

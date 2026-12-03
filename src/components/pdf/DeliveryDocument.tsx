@@ -51,6 +51,8 @@ export interface DeliveryDocumentProps {
             watch: { brand: string; model: string; ref?: string; caseRef?: string; serial?: string; timepieceType?: TimepieceType | null; timepieceTypeLabel?: string | null; };
             items: { name: string; price: number; quantity?: number; type?: string; grade?: string; note2?: string; displayName?: string; }[];
         }[];
+        goodsItems?: { name: string; quantity: number; unit: string; unitPrice: number }[];
+        goodsSubtotalAmount?: number;
         taxRate: number; // 0.1
         pricingTaxMode?: string;
         subtotalAmount?: number;
@@ -139,6 +141,16 @@ export function DeliveryDocument({ data }: DeliveryDocumentProps) {
                     })}
                 </View>
 
+                {!!data.goodsItems?.length && <View style={{ marginTop: 12, borderTopWidth: 1, borderColor: '#333' }}>
+                    <Text style={{ fontSize: 11, fontWeight: 'bold', marginVertical: 5 }}>物品納品</Text>
+                    {data.goodsItems.map((item, index) => <View key={index} style={{ flexDirection: 'row', borderBottomWidth: 1, borderColor: '#ddd', paddingVertical: 3 }}>
+                        <Text style={{ width: '48%' }}>{item.name}</Text><Text style={{ width: '17%', textAlign: 'right' }}>{item.quantity} {item.unit}</Text>
+                        <Text style={{ width: '17%', textAlign: 'right' }}>¥{item.unitPrice.toLocaleString()}</Text>
+                        <Text style={{ width: '18%', textAlign: 'right' }}>¥{(item.quantity * item.unitPrice).toLocaleString()}</Text>
+                    </View>)}
+                    <Text style={{ textAlign: 'right', marginTop: 4 }}>物品 税抜小計 ¥{(data.goodsSubtotalAmount ?? 0).toLocaleString()}</Text>
+                </View>}
+
                 {/* TOTALS */}
                 <View style={styles.summaryArea}>
                     <View style={styles.summaryRow}>
@@ -150,7 +162,7 @@ export function DeliveryDocument({ data }: DeliveryDocumentProps) {
                         <Text style={styles.summaryValue}>¥{tax.toLocaleString()}</Text>
                     </View>
                     <View style={styles.summaryRow}>
-                        <Text style={styles.summaryLabel}>{inclusive ? '送料（税込）' : '送料'}</Text>
+                        <Text style={styles.summaryLabel}>{inclusive || data.goodsItems?.length ? '送料（税込）' : '送料'}</Text>
                         <Text style={styles.summaryValue}>¥{(data.shippingFee || 0).toLocaleString()}</Text>
                     </View>
                     <View style={[styles.summaryRow, styles.grandTotal]}>

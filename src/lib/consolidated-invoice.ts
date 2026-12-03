@@ -32,6 +32,7 @@ type Snapshot = {
   deliverySlipNumber: string | null;
   deliveryIssuedDate: Date | null;
   subtotalAmount: number;
+  goodsSubtotalAmount?: number;
 };
 
 export function deliveryNoteBreakdown(rows: Snapshot[], amountsReliable: boolean) {
@@ -41,10 +42,10 @@ export function deliveryNoteBreakdown(rows: Snapshot[], amountsReliable: boolean
     const previous = groups.get(key);
     if (previous) {
       previous.repairCount++;
-      if (amountsReliable) previous.subtotalAmount = (previous.subtotalAmount ?? 0) + row.subtotalAmount;
+      if (amountsReliable) previous.subtotalAmount = (previous.subtotalAmount ?? 0) + row.subtotalAmount + (row.goodsSubtotalAmount ?? 0);
     } else {
       groups.set(key, { deliveryNoteId: row.deliveryNoteId, slipNumber: row.deliverySlipNumber,
-        issuedDate: row.deliveryIssuedDate, repairCount: 1, subtotalAmount: amountsReliable ? row.subtotalAmount : null });
+        issuedDate: row.deliveryIssuedDate, repairCount: 1, subtotalAmount: amountsReliable ? row.subtotalAmount + (row.goodsSubtotalAmount ?? 0) : null });
     }
   }
   return [...groups.values()];

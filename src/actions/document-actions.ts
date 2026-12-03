@@ -17,8 +17,12 @@ import { getAdminApiIdentity } from "@/lib/admin-api-auth";
 import { resolveIssuedDate } from "@/lib/document-issued-date";
 import { calculateTaxableAmounts, commonEstimateMode, sumCustomerLines } from "@/lib/pricing-tax";
 import { lockEstimateOptions, parseOptionSet, realCommonLineCount } from "@/lib/estimate-options";
-import { invoiceAmountsWithDiscount, resolveDiscountBps } from "@/lib/b2b-invoice-discount";
+import { resolveDiscountBps } from "@/lib/b2b-invoice-discount";
 import { allocateHistoricalRefunds } from "@/lib/b2b-historical-refund-allocation";
+import { deliveryAmountsWithGoods, goodsAmountsForNotes, invoiceAmountsWithGoods, validateDeliveryGoods, type DeliveryGoodsItem } from "@/lib/b2b-delivery-goods";
+import { lockInvoiceDeliverySelection } from "@/lib/invoice-delivery-selection";
+import { fullGoodsNoteSelectionMessage } from "@/lib/b2b-invoice-preview";
+import { Prisma } from "@prisma/client";
 
 export async function previewBulkInvoiceAllocations(repairIds: number[]) {
     if (!await getAdminApiIdentity()) throw new Error("認証が必要です");
@@ -26,7 +30,8 @@ export async function previewBulkInvoiceAllocations(repairIds: number[]) {
     if (!ids.length || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error("修理案件を選択してください");
     const repairs = await prisma.repair.findMany({ where: { id: { in: ids } },
         include: { customer: true, estimate: { include: { items: true } },
-            deliveryNote: { select: { id: true, slipNumber: true, issuedDate: true, shippingFee: true, pricingTaxMode: true } } } });
+            deliveryNote: { select: { id: true, slipNumber: true, issuedDate: true, shippingFee: true, pricingTaxMode: true, goodsSubtotalAmount: true,
+                _count: { select: { repairs: true } } } } } });
     if (repairs.length !== ids.length || repairs.some(repair => repair.invoiceId !== null)) throw new Error("請求対象が変更されました");
     const groups = new Map<number, typeof repairs>();
     for (const repair of repairs) groups.set(repair.customerId, [...(groups.get(repair.customerId) ?? []), repair]);
@@ -39,8 +44,15 @@ export async function previewBulkInvoiceAllocations(repairIds: number[]) {
         const standard = isB2C ? null : await prisma.b2BInvoiceDiscountSetting.findUnique({ where: { id: 1 } });
         if (!isB2C && !standard) throw new Error("請求割引設定を確認できません");
         const discountRateBps = isB2C ? null : resolveDiscountBps(null, group[0].customer.invoiceDiscountOverrideBps, standard!.standardRateBps);
+        const goods = goodsAmountsForNotes(group);
+        for (const repair of group) {
+            const note = repair.deliveryNote;
+            if (note && note.goodsSubtotalAmount > 0 && group.filter(row => row.deliveryNoteId === note.id).length !== note._count.repairs) {
+                throw new Error(`${note.slipNumber}: ${fullGoodsNoteSelectionMessage}`);
+            }
+        }
         const gross = isB2C ? calculateIssuedInvoiceAmounts(lineSum, aggregateDeliveryShipping(group), mode).grossTotalAmount
-            : invoiceAmountsWithDiscount(lineSum, aggregateDeliveryShipping(group), mode, discountRateBps!).grossTotalAmount;
+            : invoiceAmountsWithGoods(lineSum, goods.subtotal, aggregateDeliveryShipping(group), mode, discountRateBps!, goods.tax).grossTotalAmount;
         const payments = isB2C ? await findEligiblePrepayments(prisma, customerId, group.map(repair => repair.id)) : [];
         const receivedPrepaymentAmount = payments.reduce((sum, payment) => sum + payment.amount, 0);
         const availablePrepaymentAmount = payments.reduce((sum, payment) => sum + availablePrepayment(payment), 0);
@@ -48,7 +60,7 @@ export async function previewBulkInvoiceAllocations(repairIds: number[]) {
             paidAt: payment.paidAt, receivedAmount: payment.amount,
             availableAmount: availablePrepayment(payment) })).filter(payment => payment.availableAmount > 0);
         result.push({ customerId, customerName: group[0].customer.name, isB2C, gross, discountRateBps,
-            lineSum, shippingFeeAmount: aggregateDeliveryShipping(group), pricingTaxMode: mode,
+            lineSum, goodsSubtotal: goods.subtotal, goodsTax: goods.tax, shippingFeeAmount: aggregateDeliveryShipping(group), pricingTaxMode: mode,
             preOctoberDeliveryCount: group.filter(repair => repair.deliveryNote && repair.deliveryNote.issuedDate < new Date("2026-10-01T00:00:00+09:00")).length,
             receivedPrepaymentAmount, availablePrepaymentAmount,
             repairs: group.map(repair => ({ id: repair.id, inquiryNumber: repair.inquiryNumber })),
@@ -57,11 +69,13 @@ export async function previewBulkInvoiceAllocations(repairIds: number[]) {
     return result;
 }
 
-export async function generateBulkDocument(repairIds: number[], type: 'delivery' | 'invoice' | 'estimate' | 'warranty', allocationsByCustomer?: Record<number, RequestedAllocation[]>, issueDate?: string, shippingInput?: DeliveryShippingInput, discountRatesByCustomer?: Record<number, number>) {
+export async function generateBulkDocument(repairIds: number[], type: 'delivery' | 'invoice' | 'estimate' | 'warranty', allocationsByCustomer?: Record<number, RequestedAllocation[]>, issueDate?: string, shippingInput?: DeliveryShippingInput, discountRatesByCustomer?: Record<number, number>, goodsInput?: DeliveryGoodsItem[]) {
     try {
         if (!await getAdminApiIdentity()) throw new Error("認証が必要です");
         const issuedDate = resolveIssuedDate(issueDate);
         const shipping = type === "delivery" ? validateDeliveryShipping(shippingInput!) : null;
+        if (type !== "delivery" && goodsInput?.length) throw new Error("物品は納品書にだけ追加できます");
+        const goods = type === "delivery" ? validateDeliveryGoods(goodsInput ?? []) : { items: [], subtotal: 0 };
         if (repairIds.length === 0) return { success: false, error: "No repairs selected" };
 
         const uniqueRepairIds = Array.from(new Set(repairIds));
@@ -71,12 +85,13 @@ export async function generateBulkDocument(repairIds: number[], type: 'delivery'
                 customer: true,
                 estimate: { include: { items: true } },
                 estimateOptionSet: { include: { choices: { include: { lines: true } } } },
-                deliveryNote: { select: { id: true, slipNumber: true, issuedDate: true, customerId: true, shippingFee: true, pricingTaxMode: true } },
+                deliveryNote: { select: { id: true, slipNumber: true, issuedDate: true, customerId: true, shippingFee: true, pricingTaxMode: true, goodsSubtotalAmount: true } },
             }
         });
 
         if (repairs.length === 0) return { success: false, error: "Repairs not found" };
         if (type === "delivery") {
+            if (goods.items.length && (repairs.some(repair => repair.customer.type !== "business") || new Set(repairs.map(repair => repair.customerId)).size !== 1)) throw new Error("物品追加は法人の同一取引先への納品書だけで利用できます");
             assertNoDuplicateReturnShipping(repairs, shipping!.shippingFee);
             if (repairs.length !== uniqueRepairIds.length) return { success: false, error: "納品書の対象案件を再確認してください" };
             assertSingleCustomerDeliverySelection(repairs);
@@ -125,36 +140,62 @@ export async function generateBulkDocument(repairIds: number[], type: 'delivery'
                 throw new Error("納品書と見積の税表示方式が一致しません");
             }
             const lineSum = type === "warranty" ? 0 : customerRepairs.reduce((sum, repair) => sum + sumCustomerLines(repair.estimate?.items ?? []), 0);
-            const { totalAmount, taxAmount } = calculateTaxableAmounts(lineSum, pricingTaxMode);
 
             let seq = 0;
             let docNumber = "";
             let documentId = null;
 
             if (type === 'delivery') {
-                // 既存レコードの最大SEQを取得して採番
-                const lastDelivery = await prisma.deliveryNote.findFirst({
-                    where: { slipNumber: { startsWith: prefix } },
-                    orderBy: { id: 'desc' }
-                });
-                seq = lastDelivery
-                    ? (parseInt(lastDelivery.slipNumber.replace(/\D/g, '') || '0', 10) + 1)
-                    : 1;
-                docNumber = `${prefix}D-${String(seq).padStart(3, '0')}`;
-
-                const note = await prisma.deliveryNote.create({
+                const note = await prisma.$transaction(async tx => {
+                  const [lockedCustomer] = await tx.$queryRaw<{ type: string; prefix: string | null }[]>`
+                    SELECT "type", "prefix" FROM "Customer" WHERE "id" = ${customerId} FOR UPDATE`;
+                  if (!lockedCustomer || lockedCustomer.type !== customer.type || lockedCustomer.prefix !== customer.prefix) {
+                    throw new Error("納品先が変更されました。再読み込みしてください");
+                  }
+                  const repairIds = customerRepairs.map(repair => repair.id);
+                  const previousNotes = [...new Set(customerRepairs.flatMap(repair => repair.deliveryNoteId ?? []))].sort((a, b) => a - b);
+                  if (previousNotes.length) {
+                    const lockedNotes = await tx.$queryRaw<{ goodsSubtotalAmount: number }[]>`
+                      SELECT "goodsSubtotalAmount" FROM "DeliveryNote" WHERE "id" IN (${Prisma.join(previousNotes)})
+                      ORDER BY "id" FOR UPDATE`;
+                    if (lockedNotes.length !== previousNotes.length) throw new Error("納品書が変更されました。再読み込みしてください");
+                    if (lockedNotes.some(note => note.goodsSubtotalAmount > 0)) throw new Error("物品付き納品書の修理案件は他の納品書へ移せません");
+                    if (goods.items.length) throw new Error("物品は未発行の修理案件と一緒に追加してください");
+                  }
+                  const locked = await tx.$queryRaw<{ id: number; customerId: number; deliveryNoteId: number | null; invoiceId: number | null }[]>`
+                    SELECT "id", "customerId", "deliveryNoteId", "invoiceId" FROM "Repair" WHERE "id" IN (${Prisma.join(repairIds)}) ORDER BY "id" FOR UPDATE`;
+                  const selection = new Map(customerRepairs.map(repair => [repair.id, repair.deliveryNoteId]));
+                  if (locked.length !== customerRepairs.length || locked.some(r => r.customerId !== customerId
+                    || r.deliveryNoteId !== selection.get(r.id) || r.invoiceId !== null)) {
+                    throw new Error("納品対象が変更されたか、請求済みです。再読み込みしてください");
+                  }
+                  const fresh = await tx.repair.findMany({ where: { id: { in: repairIds } },
+                    include: { estimate: { include: { items: true } } } });
+                  assertNoDuplicateReturnShipping(fresh, shipping!.shippingFee);
+                  if (commonEstimateMode(fresh) !== pricingTaxMode ||
+                    sumCustomerLines(fresh.flatMap(repair => repair.estimate?.items ?? [])) !== lineSum) {
+                    throw new Error("修理金額または税表示方式が変更されました。再読み込みしてください");
+                  }
+                  const { totalAmount, taxAmount } = deliveryAmountsWithGoods(lineSum, goods.subtotal, shipping!.shippingFee, pricingTaxMode);
+                  const last = await tx.deliveryNote.findFirst({ where: { slipNumber: { startsWith: prefix } }, orderBy: { id: "desc" } });
+                  const nextSeq = last ? parseInt(last.slipNumber.replace(/\D/g, "") || "0", 10) + 1 : 1;
+                  const created = await tx.deliveryNote.create({
                     data: {
-                        slipNumber: docNumber,
+                        slipNumber: `${prefix}D-${String(nextSeq).padStart(3, "0")}`,
                         issuedDate,
                         customerId: customerId,
                         totalAmount,
                         taxAmount,
+                        goodsItems: goods.items,
+                        goodsSubtotalAmount: goods.subtotal,
                         pricingTaxMode,
                         ...shipping,
                         repairs: { connect: customerRepairs.map(r => ({ id: r.id })) }
                     }
+                  });
+                  await tx.customer.update({ where: { id: customerId }, data: { seqDelivery: nextSeq } });
+                  return created;
                 });
-                await prisma.customer.update({ where: { id: customerId }, data: { seqDelivery: seq } });
                 documentId = note.id;
             } else if (type === 'invoice') {
                 const isB2C = customer.type === "individual";
@@ -169,14 +210,9 @@ export async function generateBulkDocument(repairIds: number[], type: 'delivery'
                   const latestCustomer = isB2C ? null : await tx.customer.findUnique({ where: { id: customerId }, select: { invoiceDiscountOverrideBps: true } });
                   if (!isB2C && (!standard || !latestCustomer)) throw new Error("請求割引設定を確認できません");
                   const rate = isB2C ? null : resolveDiscountBps(discountRatesByCustomer?.[customerId], latestCustomer!.invoiceDiscountOverrideBps, standard!.standardRateBps);
-                  // Serialize issue-date edits with invoice snapshot creation.
-                  for (const note of [...new Map(customerRepairs.filter(r => r.deliveryNote).map(r => [r.deliveryNote!.id, r.deliveryNote!])).values()].sort((a, b) => a.id - b.id)) {
-                    const [locked] = await tx.$queryRaw<{ issuedDate: Date; shippingFee: number | null }[]>`
-                      SELECT "issuedDate", "shippingFee" FROM "DeliveryNote" WHERE "id" = ${note.id} FOR UPDATE`;
-                    if (!locked || locked.issuedDate.getTime() !== note.issuedDate.getTime() || locked.shippingFee !== note.shippingFee) {
-                      throw new Error("納品書の発行日または送料が変更されました。再読み込みしてください");
-                    }
-                  }
+                  if (source.type !== "business" && customerRepairs.some(r => (r.deliveryNote?.goodsSubtotalAmount ?? 0) > 0)) throw new Error("物品付き納品書は法人請求のみ利用できます");
+                  await lockInvoiceDeliverySelection(tx, customerId, customerRepairs);
+                  const goods = goodsAmountsForNotes(customerRepairs);
                   const sourceNumber = isB2C ? null : nextB2BSourceInvoiceNumber(source);
                   const invoiceNumber = isB2C
                     ? await getNextB2CInvoiceNumberForTransaction(tx)
@@ -192,7 +228,7 @@ export async function generateBulkDocument(repairIds: number[], type: 'delivery'
                         customerId: customerId,
                         billingCustomerId,
                         ...(isB2C ? calculateIssuedInvoiceAmounts(lineSum, aggregateDeliveryShipping(customerRepairs), pricingTaxMode)
-                          : invoiceAmountsWithDiscount(lineSum, aggregateDeliveryShipping(customerRepairs), pricingTaxMode, rate!)),
+                          : invoiceAmountsWithGoods(lineSum, goods.subtotal, aggregateDeliveryShipping(customerRepairs), pricingTaxMode, rate!, goods.tax)),
                         pricingTaxMode,
                         billingMonth,
                         paymentDueDate: dueDate,
@@ -216,6 +252,7 @@ export async function generateBulkDocument(repairIds: number[], type: 'delivery'
                 });
                 documentId = invoice.id;
             } else if (type === 'estimate') {
+                const { totalAmount, taxAmount } = calculateTaxableAmounts(lineSum, pricingTaxMode);
                 const lastEstimate = await prisma.estimateDocument.findFirst({
                     where: { estimateNumber: { startsWith: prefix } },
                     orderBy: { id: 'desc' }

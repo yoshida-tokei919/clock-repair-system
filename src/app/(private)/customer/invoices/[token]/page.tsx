@@ -22,6 +22,7 @@ type DeliveryGroup = {
   date: Date;
   repairCount: number;
   amount: number;
+  goodsSubtotal: number;
 };
 
 function formatDate(date: Date | null | undefined) {
@@ -74,7 +75,8 @@ function buildDeliveryGroups(invoice: NonNullable<Awaited<ReturnType<typeof find
     const existing = deliveryGroups.get(groupKey);
     if (existing) {
       existing.repairCount += 1;
-      existing.amount += row.subtotalAmount;
+      existing.amount += row.subtotalAmount + row.goodsSubtotalAmount;
+      existing.goodsSubtotal += row.goodsSubtotalAmount;
       if (groupDate < existing.date) existing.date = groupDate;
     } else {
       deliveryGroups.set(groupKey, {
@@ -82,7 +84,8 @@ function buildDeliveryGroups(invoice: NonNullable<Awaited<ReturnType<typeof find
         slipNumber: row.deliverySlipNumber || "未紐付け",
         date: groupDate,
         repairCount: 1,
-        amount: row.subtotalAmount,
+        amount: row.subtotalAmount + row.goodsSubtotalAmount,
+        goodsSubtotal: row.goodsSubtotalAmount,
       });
     }
   }
@@ -401,9 +404,10 @@ export default async function CustomerInvoicePage({
                     <div>
                       <div className="text-xs font-bold text-slate-500">納品点数</div>
                       <div className="mt-1 font-semibold">{group.repairCount}点</div>
+                      {group.goodsSubtotal > 0 && <div className="text-xs text-slate-600">物品（税抜） {formatCurrency(group.goodsSubtotal)} を小計に含む</div>}
                     </div>
                     <div className="sm:text-right">
-                      <div className="text-xs font-bold text-slate-500">金額</div>
+                      <div className="text-xs font-bold text-slate-500">{group.goodsSubtotal > 0 ? "割引前小計（税抜）" : "金額"}</div>
                       <div className="mt-1 font-mono font-bold text-blue-700">{formatCurrency(group.amount)}</div>
                     </div>
                   </div>

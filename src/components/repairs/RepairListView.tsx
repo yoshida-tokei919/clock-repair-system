@@ -22,7 +22,7 @@ export type ListRepair = Repair & {
         reference: { name: string } | null;
         caseReference: { name: string } | null;
     };
-    estimate: { totalAmount: number; items: { id: number; itemName: string; quantity: number; unitPrice: number; b2cDisplayNameSnapshot: string | null }[] } | null;
+    estimate: { totalAmount: number; pricingTaxMode: string; items: { id: number; itemName: string; quantity: number; unitPrice: number; b2cDisplayNameSnapshot: string | null }[] } | null;
     logs: { changedAt: Date }[];
     deliveryNote: { id: number; slipNumber: string } | null;
     invoice: { id: number; invoiceNumber: string } | null;
