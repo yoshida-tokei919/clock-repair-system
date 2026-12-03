@@ -1,4 +1,4 @@
-import { cookies } from "next/headers";
+import { checkB2BSession } from "@/actions/auth-actions";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ImageOff } from "lucide-react";
@@ -27,13 +27,8 @@ function text(value?: string | null) { return (value ?? "").trim(); }
 function formatYen(value: number) { return `¥${value.toLocaleString("ja-JP")}`; }
 function workName(value: string) { return value.replace(/技術料/g, "").trim() || value; }
 function visiblePrice(publicCase: B2BPublicCaseForBizPage) {
-  const labor = publicCase.workItems
-    .filter((item) => item.showPriceB2b && (item.laborPrice ?? 0) > 0)
-    .reduce((sum, item) => sum + (item.laborPrice ?? 0), 0);
-  const parts = publicCase.partItems
-    .filter((item) => item.relatedWorkItemId !== null && item.showPriceB2b && (item.price ?? 0) > 0 &&
-      (text(item.displayName) || text(item.normalizedSourceText)))
-    .reduce((sum, item) => sum + (item.price ?? 0), 0);
+  const labor = publicCase.workItems.reduce((sum, item) => sum + (item.laborPrice ?? 0), 0);
+  const parts = publicCase.partItems.filter((item) => item.displayName).reduce((sum, item) => sum + (item.price ?? 0), 0);
   return labor + parts;
 }
 function pageHref(filters: PublicCaseBizFilters, page: number, size: number) {
@@ -45,8 +40,7 @@ function pageHref(filters: PublicCaseBizFilters, page: number, size: number) {
 }
 
 export default async function BizCasePage({ searchParams }: { searchParams?: Promise<BizSearchParams> }) {
-  const session = (await cookies()).get("b2b_session");
-  if (session?.value !== "authenticated") redirect("/cases/biz/login");
+  if (!await checkB2BSession()) redirect("/cases/biz/login");
 
   const params = await searchParams;
   const filters = Object.fromEntries(fields.map((field) =>
@@ -97,7 +91,7 @@ export default async function BizCasePage({ searchParams }: { searchParams?: Pro
           const href = `/cases/biz/${publicCase.id}`;
           const image = publicCase.images[0];
           const repair = publicCase.workItems.filter((item) => item.isPublishable)
-            .map((item) => text(item.b2bDisplayName) || text(item.b2cDisplayName)).find(Boolean);
+            .map((item) => text(item.b2bDisplayName)).find(Boolean);
           const price = visiblePrice(publicCase);
           return <tr key={publicCase.id} className="hover:bg-blue-50/50">
             <td className="p-2"><Link href={href} aria-label="事例の詳細を見る" className="flex h-14 w-16 items-center justify-center overflow-hidden rounded bg-neutral-100">

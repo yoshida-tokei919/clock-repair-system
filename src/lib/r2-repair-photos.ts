@@ -1,6 +1,6 @@
 import "server-only";
 
-import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { randomUUID } from "crypto";
 
@@ -39,9 +39,20 @@ export async function deleteRepairPhotoObject(key: string) {
   if (!isR2RepairPhotoKey(key) && !isR2PublicCasePhotoKey(key)) return;
   await client().send(new DeleteObjectCommand({ Bucket: bucket(), Key: key }));
 }
-export async function copyRepairPhotoObjectToPublicCase(params: { sourceKey: string; publicCaseId: number }) {
-  if (!isR2RepairPhotoKey(params.sourceKey) || !Number.isInteger(params.publicCaseId) || params.publicCaseId <= 0) throw new Error("Invalid R2 photo copy request.");
-  const destinationKey = `public-cases/${params.publicCaseId}/${randomUUID()}.${params.sourceKey.split(".").pop()!.toLowerCase()}`;
-  await client().send(new CopyObjectCommand({ Bucket: bucket(), Key: destinationKey, CopySource: `${bucket()}/${encodeURIComponent(params.sourceKey).replace(/%2F/g, "/")}`, MetadataDirective: "COPY" }));
-  return destinationKey;
+export function publicCasePhotoObjectKey(publicCaseId: number) {
+  return `public-cases/${publicCaseId}/${randomUUID()}.webp`;
+}
+
+export async function copyRepairPhotoObjectToPublicCase(sourceKey: string, destinationKey: string) {
+  if (!isR2RepairPhotoKey(sourceKey) || !isR2PublicCasePhotoKey(destinationKey)) throw new Error("Invalid R2 photo copy request.");
+  const storage = client();
+  const Bucket = bucket();
+  const source = await storage.send(new GetObjectCommand({ Bucket, Key: sourceKey }));
+  if (!source.Body || !source.ContentLength || source.ContentLength > 20 * 1024 * 1024) throw new Error("Unsupported public photo size.");
+  // Re-encode the publication copy with source metadata stripped.
+  const { default: sharp } = await import("sharp");
+  const photo = await sharp(await source.Body.transformToByteArray(), { limitInputPixels: 40_000_000 }).rotate().webp({ quality: 92 }).toBuffer();
+  await storage.send(new PutObjectCommand({
+    Bucket, Key: destinationKey, Body: photo, ContentType: "image/webp", CacheControl: "private, no-store",
+  }));
 }

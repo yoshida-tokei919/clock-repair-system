@@ -823,7 +823,7 @@ function getBrandDisplayName(publicCase: B2CPublicCaseForGallery): string {
 function getWorkDisplayName(publicCase: B2CPublicCaseForGallery): string {
     const work = publicCase.workItems
         .filter((workItem) => workItem.isPublishable)
-        .map((workItem) => text(workItem.b2cDisplayName) || text(workItem.b2bDisplayName))
+        .map((workItem) => text(workItem.b2cDisplayName))
         .find(Boolean);
 
     return work || "修理内容確認中";
@@ -831,7 +831,8 @@ function getWorkDisplayName(publicCase: B2CPublicCaseForGallery): string {
 
 function getCaseTitle(publicCase: B2CPublicCaseForGallery, workName: string): string {
     return (
-        text(publicCase.modelName) ||
+        text(publicCase.title) ||
+    text(publicCase.modelName) ||
         (text(publicCase.ref) ? `Ref. ${text(publicCase.ref)}` : "") ||
         (text(publicCase.caliber) ? `Cal. ${text(publicCase.caliber)}` : "") ||
         workName ||

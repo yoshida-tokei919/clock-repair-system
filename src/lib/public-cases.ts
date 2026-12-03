@@ -1,416 +1,115 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { caseId, caseSearchKey, channelColumns, fieldLimits } from "./public-case-channels";
+import type { CaseChannel } from "./public-case-inline-editor";
+import { businessCaseSelect, generalCaseSelect, projectBusinessCase, projectGeneralCase } from "./public-case-projection";
 
 const galleryTake = 30;
-const brandOptionTake = 5000;
-const copyKeyword = "\u30b3\u30d4\u30fc";
-const maxSearchQueryLength = 80;
+const copyKeyword = "コピー";
+const receivedOrder = [{ receivedDate: "desc" }, { id: "asc" }] satisfies Prisma.PublicCaseOrderByWithRelationInput[];
+const notNull = <T>(value: T | null): value is T => value !== null;
+type Where = Prisma.PublicCaseWhereInput;
+export type B2CPublicCaseDetail = NonNullable<ReturnType<typeof projectGeneralCase>>;
+export type B2CPublicCaseForGallery = B2CPublicCaseDetail;
+export type B2CRelatedPublicCase = B2CPublicCaseDetail;
+export type B2BPublicCaseForBizPage = NonNullable<ReturnType<typeof projectBusinessCase>>;
+export type PublicCaseBrandOption = { value: string; label: string; caseCount: number };
 
-export type PublicCaseBrandOption = {
-  value: string;
-  label: string;
-  caseCount: number;
-};
-
-export type B2CPublicCaseForGallery = Prisma.PublicCaseGetPayload<{
-  include: {
-    workItems: true;
-    images: true;
-  };
-}>;
-
-export type B2CPublicCaseDetail = Prisma.PublicCaseGetPayload<{
-  include: {
-    workItems: true;
-    partItems: true;
-    images: true;
-  };
-}>;
-
-export type B2CRelatedPublicCase = Prisma.PublicCaseGetPayload<{
-  include: {
-    workItems: true;
-    partItems: true;
-  };
-}>;
-
-export type B2BPublicCaseForBizPage = Prisma.PublicCaseGetPayload<{
-  include: {
-    workItems: true;
-    partItems: true;
-    images: true;
-  };
-}>;
-
-function isLocalDatabaseUrl(): boolean {
-  const databaseUrl = process.env.DATABASE_URL ?? "";
-  return /(localhost|127\.0\.0\.1|host\.docker\.internal)/.test(databaseUrl);
+function isLocalDatabaseUrl() {
+  return /(?:localhost|127\.0\.0\.1|host\.docker\.internal)/.test(process.env.DATABASE_URL ?? "");
 }
 
-export function normalizePublicCaseSearchQuery(value?: string | null): string {
-  return (value ?? "")
-    .replace(/\u3000/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, maxSearchQueryLength);
+export function normalizePublicCaseSearchQuery(value?: string | null) {
+  return (value ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
 }
 
-export function normalizePublicCaseBrandFilter(value?: string | null): string {
-  return normalizePublicCaseSearchQuery(value);
+export function normalizePublicCaseBrandFilter(value?: string | null) {
+  return (value ?? "").trim().slice(0, fieldLimits.brand);
 }
+const contains = (value: string) => ({ contains: value, mode: "insensitive" as const });
 
-function buildPublicCaseSearchWhere(query: string): Prisma.PublicCaseWhereInput {
-  if (!query) {
-    return {};
-  }
-
-  return {
-    OR: [
-      { searchText: { contains: query, mode: "insensitive" } },
-      { brandDisplayName: { contains: query, mode: "insensitive" } },
-      { brandName: { contains: query, mode: "insensitive" } },
-      { brandNameKana: { contains: query, mode: "insensitive" } },
-      { modelName: { contains: query, mode: "insensitive" } },
-      { ref: { contains: query, mode: "insensitive" } },
-      { caliber: { contains: query, mode: "insensitive" } },
-    ],
-  };
-}
-
-function buildPublicCaseB2BSearchWhere(query: string): Prisma.PublicCaseWhereInput {
-  if (!query) {
-    return {};
-  }
-
-  return {
-    OR: [
-      { searchText: { contains: query, mode: "insensitive" } },
-      { brandDisplayName: { contains: query, mode: "insensitive" } },
-      { brandName: { contains: query, mode: "insensitive" } },
-      { brandNameKana: { contains: query, mode: "insensitive" } },
-      { modelName: { contains: query, mode: "insensitive" } },
-      { ref: { contains: query, mode: "insensitive" } },
-      { caliber: { contains: query, mode: "insensitive" } },
-      {
-        workItems: {
-          some: {
-            OR: [
-              { b2bDisplayName: { contains: query, mode: "insensitive" } },
-              { b2cDisplayName: { contains: query, mode: "insensitive" } },
-              { normalizedWorkName: { contains: query, mode: "insensitive" } },
-            ],
-          },
-        },
-      },
-      {
-        partItems: {
-          some: {
-            OR: [
-              { displayName: { contains: query, mode: "insensitive" } },
-              { normalizedSourceText: { contains: query, mode: "insensitive" } },
-            ],
-          },
-        },
-      },
-    ],
-  };
-}
-
-function withPublicCaseSearch(
-  where: Prisma.PublicCaseWhereInput,
-  query: string,
-): Prisma.PublicCaseWhereInput {
-  const searchWhere = buildPublicCaseSearchWhere(query);
-  if (!query) {
-    return where;
-  }
-
-  return {
-    AND: [where, searchWhere],
-  };
-}
-
-function withPublicCaseB2BSearch(
-  where: Prisma.PublicCaseWhereInput,
-  query: string,
-): Prisma.PublicCaseWhereInput {
-  const searchWhere = buildPublicCaseB2BSearchWhere(query);
-  if (!query) {
-    return where;
-  }
-
-  return {
-    AND: [where, searchWhere],
-  };
-}
-
-function withPublicCaseBrand(
-  where: Prisma.PublicCaseWhereInput,
-  brand: string,
-): Prisma.PublicCaseWhereInput {
-  if (!brand) {
-    return where;
-  }
-
-  return {
-    AND: [where, { brandName: brand }],
-  };
-}
-
-function withPublicCaseGalleryFilters(
-  where: Prisma.PublicCaseWhereInput,
-  query: string,
-  brand: string,
-): Prisma.PublicCaseWhereInput {
-  return withPublicCaseSearch(withPublicCaseBrand(where, brand), query);
-}
-
-type PublicCaseCopyKeywordCandidate = {
-  brandName: string | null;
-  brandNameKana: string | null;
-  brandDisplayName: string | null;
-  modelName: string | null;
-  ref: string | null;
-  caliber: string | null;
-  searchText: string | null;
-  workItems: Array<{
-    b2cDisplayName: string | null;
-    b2bDisplayName: string | null;
-    normalizedWorkName: string | null;
-  }>;
-  partItems?: Array<{
-    displayName: string | null;
-    normalizedSourceText: string | null;
-  }>;
-};
-
-function containsCopyKeyword(publicCase: PublicCaseCopyKeywordCandidate): boolean {
-  const values = [
-    publicCase.brandName,
-    publicCase.brandNameKana,
-    publicCase.brandDisplayName,
-    publicCase.modelName,
-    publicCase.ref,
-    publicCase.caliber,
-    publicCase.searchText,
-    ...publicCase.workItems.flatMap((workItem) => [
-      workItem.b2cDisplayName,
-      workItem.b2bDisplayName,
-      workItem.normalizedWorkName,
-    ]),
-    ...(publicCase.partItems?.flatMap((partItem) => [
-          partItem.displayName,
-          partItem.normalizedSourceText,
-        ]) ?? []),
+function legacyIdentity(value: string): Where[] {
+  return [
+    { searchText: contains(value) }, { brandDisplayName: contains(value) },
+    { brandName: contains(value) }, { brandNameKana: contains(value) },
+    { modelName: contains(value) }, { ref: contains(value) }, { caliber: contains(value) },
   ];
-
-  return values.some((value) => String(value ?? "").includes(copyKeyword));
 }
 
-function buildPublicCaseCopyKeywordWhere(): Prisma.PublicCaseWhereInput {
-  const containsCopy = { contains: copyKeyword, not: null };
-  const containsCopyRequired = { contains: copyKeyword };
+function legacyWorks(value: string): Where[] {
+  return [
+    { workItems: { some: { OR: [
+      { b2bDisplayName: contains(value) }, { b2cDisplayName: contains(value) }, { normalizedWorkName: contains(value) },
+    ] } } },
+    { partItems: { some: { OR: [
+      { displayName: contains(value) }, { normalizedSourceText: contains(value) },
+    ] } } },
+  ];
+}
+
+function legacyCopyFilter(): Where {
+  const nullable = { contains: copyKeyword, not: null };
+  return { NOT: { OR: [
+    { searchText: nullable }, { brandDisplayName: nullable }, { brandName: nullable }, { brandNameKana: nullable },
+    { modelName: nullable }, { ref: nullable }, { caliber: nullable },
+    { workItems: { some: { OR: [
+      { b2bDisplayName: nullable }, { b2cDisplayName: nullable }, { normalizedWorkName: nullable },
+    ] } } },
+    { partItems: { some: { OR: [
+      { displayName: nullable }, { normalizedSourceText: { contains: copyKeyword } },
+    ] } } },
+  ] } };
+}
+
+function active(channel: CaseChannel, allowLocal = false): Where {
+  const columns = channelColumns[channel];
   return {
     OR: [
-      { brandName: containsCopy },
-      { brandNameKana: containsCopy },
-      { brandDisplayName: containsCopy },
-      { modelName: containsCopy },
-      { ref: containsCopy },
-      { caliber: containsCopy },
-      { searchText: containsCopy },
-      {
-        workItems: {
-          some: {
-            OR: [
-              { b2cDisplayName: containsCopy },
-              { b2bDisplayName: containsCopy },
-              { normalizedWorkName: containsCopy },
-            ],
-          },
-        },
-      },
-      {
-        partItems: {
-          some: {
-            OR: [
-              { displayName: containsCopy },
-              { normalizedSourceText: containsCopyRequired },
-            ],
-          },
-        },
-      },
+      { sourceType: "WEB_APP", [columns.published]: { not: Prisma.DbNull }, [columns.status]: "PUBLISHED" },
+      { AND: [
+        { [columns.published]: { equals: Prisma.DbNull } },
+        legacyCopyFilter(),
+        channel === "b2c" ? { showPriceB2c: false } : {},
+        allowLocal && isLocalDatabaseUrl()
+          ? { OR: [{ [columns.status]: "PUBLISHED", reviewStatus: "APPROVED" }, { sourceType: "FMP" }] }
+          : { [columns.status]: "PUBLISHED", reviewStatus: "APPROVED" },
+      ] },
     ],
   };
 }
 
-function normalizeRelatedValue(value?: string | null): string {
-  return (value ?? "").trim().toLowerCase();
+function channelFilter(channel: CaseChannel, snapshot: Prisma.JsonFilter, legacy: Where): Where {
+  const published = channelColumns[channel].published;
+  return { OR: [
+    { [published]: snapshot },
+    { AND: [{ [published]: { equals: Prisma.DbNull } }, legacy] },
+  ] };
 }
 
-function getVisibleRelatedWorkNames(publicCase: Pick<B2CRelatedPublicCase, "workItems">): string[] {
-  return publicCase.workItems
-    .filter((workItem) => workItem.isPublishable)
-    .map((workItem) =>
-      (
-        workItem.b2cDisplayName?.trim() ||
-        workItem.b2bDisplayName?.trim() ||
-        workItem.normalizedWorkName?.trim() ||
-        ""
-      )
-        .replace(/技術料/g, "")
-        .trim()
-        .toLowerCase(),
-    )
-    .filter(Boolean);
+function searchFilter(channel: CaseChannel, path: string, query: string, legacy: Where): Where {
+  return channelFilter(channel, { path: ["search", path], string_contains: caseSearchKey(query) }, legacy);
 }
 
-export async function getRelatedB2CPublicCases(
-  currentCase: B2CPublicCaseDetail,
-): Promise<B2CRelatedPublicCase[]> {
-  const commonWhere: Prisma.PublicCaseWhereInput = {
-    id: { not: currentCase.id },
-    showPriceB2c: false,
-    NOT: buildPublicCaseCopyKeywordWhere(),
-  };
-  let baseWhere: Prisma.PublicCaseWhereInput;
-  if (
-    currentCase.b2cPublishStatus === "PUBLISHED" &&
-    currentCase.reviewStatus === "APPROVED" &&
-    currentCase.showPriceB2c === false
-  ) {
-    baseWhere = {
-      ...commonWhere,
-      b2cPublishStatus: "PUBLISHED",
-      reviewStatus: "APPROVED",
-    };
-  } else if (
-    isLocalDatabaseUrl() &&
-    currentCase.sourceType === "FMP" &&
-    currentCase.showPriceB2c === false
-  ) {
-    baseWhere = { ...commonWhere, sourceType: "FMP" };
-  } else {
-    return [];
-  }
-
-  const modelName = currentCase.modelName?.trim() ?? "";
-  const caliber = currentCase.caliber?.trim() ?? "";
-  const brandName = currentCase.brandName?.trim() ?? "";
-  const currentWorkNames = new Set(getVisibleRelatedWorkNames(currentCase));
-  const signals: Prisma.PublicCaseWhereInput[] = [];
-
-  if (modelName) {
-    signals.push({ modelName: { contains: modelName, mode: "insensitive" } });
-  }
-  if (caliber) {
-    signals.push({ caliber: { contains: caliber, mode: "insensitive" } });
-  }
-  if (brandName) {
-    signals.push({ brandName: { contains: brandName, mode: "insensitive" } });
-  }
-  if (currentWorkNames.size > 0) {
-    signals.push({
-      workItems: {
-        some: {
-          isPublishable: true,
-        },
-      },
-    });
-  }
-  if (signals.length === 0) {
-    return [];
-  }
-
-  const modelKey = normalizeRelatedValue(modelName);
-  const caliberKey = normalizeRelatedValue(caliber);
-  const brandKey = normalizeRelatedValue(brandName);
-
-  const candidates = await prisma.publicCase.findMany({
-    where: { AND: [baseWhere, { OR: signals }] },
-    include: {
-      workItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-      partItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-    },
-    orderBy: [{ receivedDate: "desc" }, { id: "asc" }],
-    take: 50,
-  });
-
-  return candidates
-    .filter((candidate) => !containsCopyKeyword(candidate))
-    .map((candidate) => {
-      const candidateWorkNames = getVisibleRelatedWorkNames(candidate);
-      const score =
-        (modelKey && normalizeRelatedValue(candidate.modelName) === modelKey ? 8 : 0) +
-        (caliberKey && normalizeRelatedValue(candidate.caliber) === caliberKey ? 4 : 0) +
-        (brandKey && normalizeRelatedValue(candidate.brandName) === brandKey ? 2 : 0) +
-        (candidateWorkNames.some((name) => currentWorkNames.has(name)) ? 1 : 0);
-      return { candidate, score };
-    })
-    .filter(({ score }) => score > 0)
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        (b.candidate.receivedDate?.getTime() ?? 0) -
-          (a.candidate.receivedDate?.getTime() ?? 0) ||
-        a.candidate.id - b.candidate.id,
-    )
-    .slice(0, 6)
-    .map(({ candidate }) => candidate);
-}
-
-async function findB2CPublicCases(
-  where: Prisma.PublicCaseWhereInput,
-  take = galleryTake,
-) {
-  const cases = await prisma.publicCase.findMany({
-    where,
-    include: {
-      workItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-      images: { orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { id: "asc" }] },
-    },
-    orderBy: [{ receivedDate: "desc" }, { id: "asc" }],
-    take,
-  });
-
-  return cases.filter((publicCase) => !containsCopyKeyword(publicCase));
-}
-
-export function buildB2CGalleryWhere(query = "", brand = ""): Prisma.PublicCaseWhereInput {
-  const normalizedQuery = normalizePublicCaseSearchQuery(query);
-  const normalizedBrand = normalizePublicCaseBrandFilter(brand);
-  return withPublicCaseGalleryFilters({
-    showPriceB2c: false,
-    NOT: buildPublicCaseCopyKeywordWhere(),
-    ...(isLocalDatabaseUrl()
-      ? { OR: [
-          { b2cPublishStatus: "PUBLISHED" as const, reviewStatus: "APPROVED" as const },
-          { sourceType: "FMP" as const },
-        ] }
-      : { b2cPublishStatus: "PUBLISHED" as const, reviewStatus: "APPROVED" as const }),
-  }, normalizedQuery, normalizedBrand);
+export function buildB2CGalleryWhere(query = "", brand = ""): Where {
+  query = normalizePublicCaseSearchQuery(query);
+  brand = normalizePublicCaseBrandFilter(brand);
+  const clauses = [active("b2c", true)];
+  if (query) clauses.push(searchFilter("b2c", "all", query, { OR: legacyIdentity(query) }));
+  if (brand) clauses.push(channelFilter("b2c", { path: ["fields", "brand"], equals: brand }, { brandName: brand }));
+  return { AND: clauses };
 }
 
 export async function getB2CPublicCasesPage(query = "", brand = "", offset = 0) {
   const where = buildB2CGalleryWhere(query, brand);
-  const safeOffset = Number.isSafeInteger(offset) && offset > 0 ? Math.min(offset, 100000) : 0;
-  const [total, cases] = await prisma.$transaction([
+  const skip = Number.isSafeInteger(offset) && offset > 0 ? Math.min(offset, 100000) : 0;
+  const [total, rows] = await prisma.$transaction([
     prisma.publicCase.count({ where }),
-    prisma.publicCase.findMany({
-      where,
-      include: {
-        workItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-        images: { orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { id: "asc" }] },
-      },
-      orderBy: [{ receivedDate: "desc" }, { id: "asc" }],
-      skip: safeOffset,
-      take: galleryTake,
-    }),
+    prisma.publicCase.findMany({ where, select: generalCaseSelect, orderBy: receivedOrder, skip, take: galleryTake }),
   ]);
-  return { total, cases };
+  return { total, cases: rows.map(projectGeneralCase).filter(notNull) };
 }
 
-export async function getB2CPublishedCaseCount() {
+export function getB2CPublishedCaseCount() {
   return prisma.publicCase.count({ where: buildB2CGalleryWhere() });
 }
 
@@ -420,38 +119,20 @@ export async function getB2CPublicCasesForGallery(query = "", brand = "") {
 
 export function toGalleryCard(publicCase: B2CPublicCaseForGallery) {
   return {
-    id: publicCase.id,
-    brandDisplayName: publicCase.brandDisplayName,
-    brandName: publicCase.brandName,
-    modelName: publicCase.modelName,
-    ref: publicCase.ref,
-    caliber: publicCase.caliber,
-    workItems: publicCase.workItems.map((item) => ({
-      id: item.id,
-      isPublishable: item.isPublishable,
-      b2cDisplayName: item.b2cDisplayName,
-      b2bDisplayName: item.b2bDisplayName,
-    })),
-    images: publicCase.images.slice(0, 1).map((image) => ({ url: image.url })),
+    id: publicCase.id, brandDisplayName: publicCase.brandDisplayName, brandName: publicCase.brandName,
+    modelName: publicCase.modelName, ref: publicCase.ref, caliber: publicCase.caliber,
+    title: publicCase.title, workItems: publicCase.workItems,
+    images: publicCase.images.slice(0, 1).map(({ url }) => ({ url })),
   };
 }
 
 export type GalleryCard = ReturnType<typeof toGalleryCard>;
 
-export type PublicCaseBizFilters = {
-  q: string;
-  brand: string;
-  model: string;
-  ref: string;
-  cal: string;
-  work: string;
-};
+export type PublicCaseBizFilters = { q: string; brand: string; model: string; ref: string; cal: string; work: string };
 
 export function normalizePublicCasePage(value?: string | null): number {
   const parsed = Number(value);
-  return value && /^\d+$/.test(value) && Number.isSafeInteger(parsed) && parsed > 0
-    ? Math.min(parsed, 100000)
-    : 1;
+  return value && /^\d+$/.test(value) && Number.isSafeInteger(parsed) && parsed > 0 ? Math.min(parsed, 100000) : 1;
 }
 
 export function normalizePublicCasePageSize(value?: string | null): 30 | 50 | 100 {
@@ -464,298 +145,120 @@ export function parsePublicCaseGalleryOffset(value: string | null): number | nul
   return Number(value);
 }
 
-export function buildPublicCaseBizWhere(filters: PublicCaseBizFilters): Prisma.PublicCaseWhereInput {
-  const contains = (value: string) => ({ contains: value, mode: "insensitive" as const });
-  const clauses: Prisma.PublicCaseWhereInput[] = [
-    withPublicCaseB2BSearch({}, filters.q),
-  ];
-  if (filters.brand) clauses.push({ OR: [
-    { brandName: contains(filters.brand) },
-    { brandDisplayName: contains(filters.brand) },
-    { brandNameKana: contains(filters.brand) },
-  ] });
-  if (filters.model) clauses.push({ modelName: contains(filters.model) });
-  if (filters.ref) clauses.push({ ref: contains(filters.ref) });
-  if (filters.cal) clauses.push({ caliber: contains(filters.cal) });
-  if (filters.work) clauses.push({ OR: [
-    { searchText: contains(filters.work) },
-    { workItems: { some: { OR: [
-      { b2bDisplayName: contains(filters.work) },
-      { b2cDisplayName: contains(filters.work) },
-      { normalizedWorkName: contains(filters.work) },
-    ] } } },
-    { partItems: { some: { OR: [
-      { displayName: contains(filters.work) },
-      { normalizedSourceText: contains(filters.work) },
-    ] } } },
-  ] });
+export function buildPublicCaseBizWhere(filters: PublicCaseBizFilters): Where {
+  const { q, brand, model, ref, cal, work } = filters;
+  const clauses: Where[] = [q ? searchFilter("b2b", "all", q, { OR: [...legacyIdentity(q), ...legacyWorks(q)] }) : {}];
+  if (brand) clauses.push(searchFilter("b2b", "brand", brand, { OR: [
+    { brandName: contains(brand) }, { brandDisplayName: contains(brand) }, { brandNameKana: contains(brand) },
+  ] }));
+  if (model) clauses.push(searchFilter("b2b", "model", model, { modelName: contains(model) }));
+  if (ref) clauses.push(searchFilter("b2b", "ref", ref, { ref: contains(ref) }));
+  if (cal) clauses.push(searchFilter("b2b", "cal", cal, { caliber: contains(cal) }));
+  if (work) clauses.push(searchFilter("b2b", "work", work, { OR: [{ searchText: contains(work) }, ...legacyWorks(work)] }));
   return { AND: clauses };
 }
 
-function toBrandOptions(cases: B2CPublicCaseForGallery[]): PublicCaseBrandOption[] {
-  const optionMap = new Map<string, PublicCaseBrandOption>();
-
-  for (const publicCase of cases) {
-    const value = (publicCase.brandName ?? "").trim();
-    if (!value) {
-      continue;
-    }
-
-    const label = (publicCase.brandDisplayName ?? "").trim() || value;
-    const current = optionMap.get(value);
-    if (current) {
-      current.caseCount += 1;
-      if (label.includes("\uFF08") && !current.label.includes("\uFF08")) {
-        current.label = label;
-      }
-      continue;
-    }
-
-    optionMap.set(value, {
-      value,
-      label,
-      caseCount: 1,
-    });
-  }
-
-  return Array.from(optionMap.values()).sort((a, b) => {
-    if (b.caseCount !== a.caseCount) {
-      return b.caseCount - a.caseCount;
-    }
-
-    return a.label.localeCompare(b.label, "ja");
-  });
-}
-
 export async function getB2CBrandOptionsForGallery() {
-  if (isLocalDatabaseUrl()) {
-    const [webAppCases, fmpCases] = await Promise.all([
-      findB2CPublicCases({
-        sourceType: "WEB_APP",
-        b2cPublishStatus: "PUBLISHED",
-        reviewStatus: "APPROVED",
-        showPriceB2c: false,
-      }, brandOptionTake),
-      findB2CPublicCases({ sourceType: "FMP", showPriceB2c: false }, brandOptionTake),
-    ]);
-    return toBrandOptions([...webAppCases, ...fmpCases]);
+  const rows = await prisma.publicCase.findMany({
+    where: active("b2c", true),
+    select: { brandName: true, brandDisplayName: true, b2cPublished: true },
+    orderBy: receivedOrder,
+    take: 5000,
+  });
+  const map = new Map<string, PublicCaseBrandOption>();
+  for (const row of rows) {
+    const snapshot = row.b2cPublished as { fields?: { brand?: unknown } } | null;
+    const brand = snapshot?.fields?.brand;
+    const value = (snapshot ? typeof brand === "string" ? brand : "" : row.brandName ?? "").trim();
+    if (!value) continue;
+    const label = snapshot ? value : row.brandDisplayName?.trim() || value;
+    const current = map.get(value);
+    if (current) {
+      current.caseCount++;
+      if (label.includes("（") && !current.label.includes("（")) current.label = label;
+    } else {
+      map.set(value, { value, label, caseCount: 1 });
+    }
   }
-
-  const publishedCases = await findB2CPublicCases(
-    {
-      b2cPublishStatus: "PUBLISHED",
-      reviewStatus: "APPROVED",
-      showPriceB2c: false,
-    },
-    brandOptionTake,
-  );
-
-  return toBrandOptions(publishedCases);
+  return [...map.values()].sort((a, b) => b.caseCount - a.caseCount || a.label.localeCompare(b.label, "ja"));
 }
 
 export async function getLatestB2CPublicCasesForHome(limit = 30) {
   const cases: B2CPublicCaseForGallery[] = [];
-  const take = Math.min(Math.max(0, Math.trunc(limit)), 30);
+  const take = Math.min(Math.max(0, Math.trunc(limit)), galleryTake);
   let skip = 0;
-
   while (cases.length < take) {
-    const candidates = await prisma.publicCase.findMany({
-      where: {
-        b2cPublishStatus: "PUBLISHED",
-        reviewStatus: "APPROVED",
-        showPriceB2c: false,
-        NOT: buildPublicCaseCopyKeywordWhere(),
-        images: { some: { url: { not: null } } },
-      },
-      include: {
-        workItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-        images: { orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { id: "asc" }] },
-      },
+    const rows = await prisma.publicCase.findMany({
+      where: { AND: [active("b2c"), { images: { some: { OR: [
+        { audience: "B2C" }, { audience: null, url: { not: null } },
+      ] } } }] },
+      select: generalCaseSelect,
       orderBy: [{ b2cPublishedAt: { sort: "desc", nulls: "last" } }, { id: "desc" }],
-      skip,
-      take: 30,
+      skip, take: galleryTake,
     });
-
-    cases.push(...candidates.filter((publicCase) =>
-      !containsCopyKeyword(publicCase) &&
-      publicCase.images.some((image) => image.url?.trim()),
-    ).slice(0, take - cases.length));
-    skip += candidates.length;
-    if (candidates.length < 30) break;
+    cases.push(...rows.map(projectGeneralCase).filter(notNull).filter(({ images }) => images.length).slice(0, take - cases.length));
+    skip += rows.length;
+    if (rows.length < galleryTake) break;
   }
-
   return cases;
 }
 
-async function findB2BPublicCases(
-  where: Prisma.PublicCaseWhereInput,
-  take = galleryTake,
-) {
-  const cases = await prisma.publicCase.findMany({
-    where,
-    include: {
-      workItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-      partItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-      images: { orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { id: "asc" }] },
-    },
-    orderBy: [{ receivedDate: "desc" }, { id: "asc" }],
-    take,
-  });
-
-  return cases.filter((publicCase) => !containsCopyKeyword(publicCase));
-}
-
-export async function getB2BPublicCasesForBizPage(
-  filters: PublicCaseBizFilters,
-  requestedPage = 1,
-  pageSize: 30 | 50 | 100 = 30,
-) {
+export async function getB2BPublicCasesForBizPage(filters: PublicCaseBizFilters, requestedPage = 1, pageSize: 30 | 50 | 100 = 30) {
   const search = buildPublicCaseBizWhere(filters);
-  const base: Prisma.PublicCaseWhereInput = {
-    b2bPublishStatus: "PUBLISHED",
-    reviewStatus: "APPROVED",
-    NOT: buildPublicCaseCopyKeywordWhere(),
-  };
-  let where: Prisma.PublicCaseWhereInput = { AND: [base, search] };
+  let where: Where = { AND: [active("b2b"), search] };
   let total = await prisma.publicCase.count({ where });
   if (total === 0 && isLocalDatabaseUrl()) {
-    where = { AND: [{ sourceType: "FMP", NOT: buildPublicCaseCopyKeywordWhere() }, search] };
+    where = { AND: [active("b2b", true), { sourceType: "FMP" }, search] };
     total = await prisma.publicCase.count({ where });
   }
   const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
-  const cases = await prisma.publicCase.findMany({
-    where,
-    include: {
-      workItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-      partItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-      images: { orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { id: "asc" }] },
-    },
-    orderBy: [{ receivedDate: "desc" }, { id: "asc" }],
-    skip: (page - 1) * pageSize,
-    take: pageSize,
+  const rows = await prisma.publicCase.findMany({
+    where, select: businessCaseSelect, orderBy: receivedOrder, skip: (page - 1) * pageSize, take: pageSize,
   });
-  return { cases, total, page, pageSize };
-}
-
-async function findB2CPublicCaseDetail(
-  id: number,
-  where: Prisma.PublicCaseWhereInput,
-) {
-  const publicCase = await prisma.publicCase.findFirst({
-    where: { id, ...where },
-    include: {
-      workItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-      partItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-      images: { orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { id: "asc" }] },
-    },
-  });
-
-  if (!publicCase || containsCopyKeyword(publicCase)) {
-    return null;
-  }
-
-  return publicCase;
-}
-
-async function findB2BPublicCaseDetail(
-  id: number,
-  where: Prisma.PublicCaseWhereInput,
-) {
-  const publicCase = await prisma.publicCase.findFirst({
-    where: { id, ...where },
-    include: {
-      workItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-      partItems: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
-      images: { orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { id: "asc" }] },
-    },
-  });
-
-  if (!publicCase || containsCopyKeyword(publicCase)) {
-    return null;
-  }
-
-  return publicCase;
+  return { cases: rows.map(projectBusinessCase).filter(notNull), total, page, pageSize };
 }
 
 export async function getB2BPublicCaseDetail(id: string) {
-  const publicCaseId = Number(id);
-  if (!Number.isInteger(publicCaseId) || publicCaseId <= 0) {
-    return null;
-  }
-
-  const publishedCase = await findB2BPublicCaseDetail(publicCaseId, {
-    b2bPublishStatus: "PUBLISHED",
-    reviewStatus: "APPROVED",
-  });
-
-  if (publishedCase || !isLocalDatabaseUrl()) {
-    return publishedCase;
-  }
-
-  return findB2BPublicCaseDetail(publicCaseId, {
-    sourceType: "FMP",
-  });
+  const numeric = Number(id);
+  if (!caseId(numeric)) return null;
+  const row = await prisma.publicCase.findFirst({ where: { id: numeric, AND: [active("b2b", true)] }, select: businessCaseSelect });
+  return row ? projectBusinessCase(row) : null;
 }
 
 export async function getB2CPublicCaseDetail(id: string) {
-  const publicCaseId = Number(id);
-  if (!Number.isInteger(publicCaseId) || publicCaseId <= 0) {
-    return null;
-  }
-
-  const publishedCase = await findB2CPublicCaseDetail(publicCaseId, {
-    b2cPublishStatus: "PUBLISHED",
-    reviewStatus: "APPROVED",
-    showPriceB2c: false,
-  });
-
-  if (publishedCase || !isLocalDatabaseUrl()) {
-    return publishedCase;
-  }
-
-  return findB2CPublicCaseDetail(publicCaseId, {
-    sourceType: "FMP",
-    showPriceB2c: false,
-  });
+  const numeric = Number(id);
+  if (!caseId(numeric)) return null;
+  const row = await prisma.publicCase.findFirst({ where: { id: numeric, AND: [active("b2c", true)] }, select: generalCaseSelect });
+  return row ? projectGeneralCase(row) : null;
 }
 
-export async function getB2CPublicCaseSitemapEntries(): Promise<
-  Array<{ id: number; updatedAt: Date }>
-> {
-  const publicCases = await prisma.publicCase.findMany({
-    where: {
-      b2cPublishStatus: "PUBLISHED",
-      reviewStatus: "APPROVED",
-      showPriceB2c: false,
-    },
-    select: {
-      id: true,
-      updatedAt: true,
-      brandName: true,
-      brandNameKana: true,
-      brandDisplayName: true,
-      modelName: true,
-      ref: true,
-      caliber: true,
-      searchText: true,
-      workItems: {
-        select: {
-          b2cDisplayName: true,
-          b2bDisplayName: true,
-          normalizedWorkName: true,
-        },
-      },
-      partItems: {
-        select: {
-          displayName: true,
-          normalizedSourceText: true,
-        },
-      },
-    },
-    orderBy: { id: "asc" },
+export async function getRelatedB2CPublicCases(current: B2CPublicCaseDetail): Promise<B2CRelatedPublicCase[]> {
+  const key = (text?: string | null) => text?.trim().toLowerCase() || "";
+  const names = new Set(current.workItems.map((item) => key(item.b2cDisplayName)).filter(Boolean));
+  const signals: Where[] = [];
+  if (current.modelName) signals.push(searchFilter("b2c", "model", current.modelName, { modelName: contains(current.modelName) }));
+  if (current.caliber) signals.push(searchFilter("b2c", "cal", current.caliber, { caliber: contains(current.caliber) }));
+  if (current.brandName) signals.push(channelFilter("b2c", { path: ["fields", "brand"], equals: current.brandName }, { brandName: contains(current.brandName) }));
+  for (const name of [...names].slice(0, 20)) {
+    signals.push(searchFilter("b2c", "work", name, { workItems: { some: {
+      isPublishable: true, OR: [{ b2cDisplayName: contains(name) }, { normalizedWorkName: contains(name) }],
+    } } }));
+  }
+  if (!signals.length) return [];
+  const rows = await prisma.publicCase.findMany({
+    where: { id: { not: current.id }, AND: [active("b2c", true), { OR: signals }] },
+    select: generalCaseSelect, orderBy: receivedOrder, take: 50,
   });
+  const scoreMatch = (a: string | null, b: string | null, points: number) => key(a) && key(a) === key(b) ? points : 0;
+  return rows.map(projectGeneralCase).filter(notNull).map((item) => ({
+    item,
+    score: scoreMatch(current.modelName, item.modelName, 8) + scoreMatch(current.caliber, item.caliber, 4)
+      + scoreMatch(current.brandName, item.brandName, 2) + Number(item.workItems.some((line) => names.has(key(line.b2cDisplayName)))),
+  })).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score).slice(0, 6).map(({ item }) => item);
+}
 
-  return publicCases
-    .filter((publicCase) => !containsCopyKeyword(publicCase))
-    .map(({ id, updatedAt }) => ({ id, updatedAt }));
+export function getB2CPublicCaseSitemapEntries() {
+  return prisma.publicCase.findMany({
+    where: active("b2c"), select: { id: true, updatedAt: true }, orderBy: { id: "asc" },
+  });
 }

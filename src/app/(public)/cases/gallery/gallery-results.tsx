@@ -16,7 +16,7 @@ function getBrandDisplayName(publicCase: GalleryCard): string {
 function getWorkDisplayName(publicCase: GalleryCard): string {
   const work = publicCase.workItems
     .filter((workItem) => workItem.isPublishable)
-    .map((workItem) => text(workItem.b2cDisplayName) || text(workItem.b2bDisplayName))
+    .map((workItem) => text(workItem.b2cDisplayName))
     .find(Boolean);
 
   return work || "修理内容確認中";
@@ -24,6 +24,7 @@ function getWorkDisplayName(publicCase: GalleryCard): string {
 
 function getTitle(publicCase: GalleryCard, workName: string): string {
   return (
+    text(publicCase.title) ||
     text(publicCase.modelName) ||
     (text(publicCase.ref) ? `Ref. ${text(publicCase.ref)}` : "") ||
     (text(publicCase.caliber) ? `Cal. ${text(publicCase.caliber)}` : "") ||

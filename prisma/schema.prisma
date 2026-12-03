@@ -2674,6 +2674,10 @@ model PublicCase {
   b2cPublishStatus PublicCasePublishStatus @default(HIDDEN)
   b2bPublishedAt   DateTime?
   b2cPublishedAt   DateTime?
+  b2bDraft         Json?
+  b2cDraft         Json?
+  b2bPublished     Json?
+  b2cPublished     Json?
 
   b2bTitle   String?
   b2cTitle   String?
@@ -2793,6 +2797,8 @@ model PublicCaseImage {
   publicCaseId Int
 
   storagePath  String?
+  audience     PublicCaseImageAudience?
+  sourceRepairPhotoId Int?
   url          String?
   altText      String?
   caption      String?
@@ -2807,6 +2813,11 @@ model PublicCaseImage {
   updatedAt DateTime @updatedAt
 
   @@index([publicCaseId])
+}
+
+enum PublicCaseImageAudience {
+  B2B
+  B2C
 }
 
 model PublicCaseWarning {

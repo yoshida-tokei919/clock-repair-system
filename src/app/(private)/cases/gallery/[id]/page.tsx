@@ -29,9 +29,7 @@ function getWorkNames(publicCase: B2CPublicCaseDetail): string[] {
     .filter((workItem) => workItem.isPublishable)
     .map(
       (workItem) =>
-        text(workItem.b2cDisplayName) ||
-        text(workItem.b2bDisplayName) ||
-        text(workItem.normalizedWorkName),
+        text(workItem.b2cDisplayName),
     )
     .filter(Boolean)
     .map((name) => name.replace(/技術料/g, "").trim())
@@ -49,10 +47,11 @@ function getPartNames(publicCase: B2CPublicCaseDetail): string[] {
 }
 
 function getTitle(
-  publicCase: Pick<B2CPublicCaseDetail, "modelName" | "ref" | "caliber">,
+  publicCase: Pick<B2CPublicCaseDetail, "modelName" | "ref" | "caliber" | "title">,
   fallbackWorkName: string,
 ): string {
   return (
+    text(publicCase.title) ||
     text(publicCase.modelName) ||
     (text(publicCase.ref) ? `Ref. ${text(publicCase.ref)}` : "") ||
     (text(publicCase.caliber) ? `Cal. ${text(publicCase.caliber)}` : "") ||
@@ -62,7 +61,7 @@ function getTitle(
 }
 
 function getSummary(publicCase: B2CPublicCaseDetail): string {
-  return typeof publicCase.b2cSummary === "string" ? publicCase.b2cSummary.trim() : "";
+  return publicCase.summary;
 }
 
 function getMeta(publicCase: Pick<B2CPublicCaseDetail, "ref" | "caliber">): string {
@@ -80,9 +79,7 @@ function getRelatedWorkDisplayName(publicCase: B2CRelatedPublicCase): string {
       .filter((workItem) => workItem.isPublishable)
       .map((workItem) =>
         (
-          text(workItem.b2cDisplayName) ||
-          text(workItem.b2bDisplayName) ||
-          text(workItem.normalizedWorkName)
+          text(workItem.b2cDisplayName)
         )
           .replace(/技術料/g, "")
           .trim(),
@@ -251,7 +248,7 @@ export default async function PublicCaseDetailPage({
                 <h2 className="text-sm font-semibold tracking-[0.16em] text-neutral-500">
                   説明文
                 </h2>
-                <p className="text-base leading-7 text-neutral-700">{summary}</p>
+                <p className="whitespace-pre-wrap text-base leading-7 text-neutral-700">{summary}</p>
               </section>
             ) : null}
 
@@ -262,6 +259,11 @@ export default async function PublicCaseDetailPage({
         </div>
       </article>
 
+      {publicCase.images.length > 1 && <div className="mt-6 grid grid-cols-2 gap-4 md:grid-cols-3">
+        {publicCase.images.slice(1).map((image, index) => (
+          <img key={image.id} src={image.url} alt={`修理事例の写真 ${index + 2}`} loading="lazy" className="w-full rounded object-contain" />
+        ))}
+      </div>}
       {relatedCases.length > 0 ? (
         <section className="mt-12" aria-labelledby="related-cases-heading">
           <h2

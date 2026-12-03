@@ -1,4 +1,4 @@
-import { cookies } from "next/headers";
+import { checkB2BSession } from "@/actions/auth-actions";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { ArrowLeft, ImageOff } from "lucide-react";
@@ -28,7 +28,7 @@ function getBrandDisplayName(publicCase: B2BPublicCaseForBizPage): string {
 function getWorkNames(publicCase: B2BPublicCaseForBizPage): string[] {
   const names = publicCase.workItems
     .filter((workItem) => workItem.isPublishable)
-    .map((workItem) => text(workItem.b2bDisplayName) || text(workItem.b2cDisplayName))
+    .map((workItem) => text(workItem.b2bDisplayName))
     .filter(Boolean)
     .map(simplifyWorkName)
     .filter(Boolean);
@@ -38,6 +38,7 @@ function getWorkNames(publicCase: B2BPublicCaseForBizPage): string[] {
 
 function getTitle(publicCase: B2BPublicCaseForBizPage, fallbackWorkName: string): string {
   return (
+    text(publicCase.title) ||
     text(publicCase.modelName) ||
     (text(publicCase.ref) ? `Ref. ${text(publicCase.ref)}` : "") ||
     (text(publicCase.caliber) ? `Cal. ${text(publicCase.caliber)}` : "") ||
@@ -57,29 +58,20 @@ function getMeta(publicCase: B2BPublicCaseForBizPage): string {
 
 function getLaborItems(publicCase: B2BPublicCaseForBizPage) {
   return publicCase.workItems
-    .filter((workItem) => workItem.showPriceB2b && (workItem.laborPrice ?? 0) > 0)
+    .filter((workItem) => workItem.laborPrice !== null)
     .map((workItem) => ({
       id: workItem.id,
-      name: simplifyWorkName(
-        text(workItem.b2bDisplayName) ||
-          text(workItem.b2cDisplayName) ||
-          text(workItem.normalizedWorkName),
-      ),
+      name: simplifyWorkName(text(workItem.b2bDisplayName)),
       price: workItem.laborPrice ?? 0,
     }));
 }
 
 function getPartItems(publicCase: B2BPublicCaseForBizPage) {
   return publicCase.partItems
-    .filter(
-      (partItem) =>
-        partItem.relatedWorkItemId !== null &&
-        partItem.showPriceB2b &&
-        (partItem.price ?? 0) > 0,
-    )
+    .filter((partItem) => partItem.price !== null)
     .map((partItem) => ({
       id: partItem.id,
-      name: text(partItem.displayName) || text(partItem.normalizedSourceText),
+      name: text(partItem.displayName),
       price: partItem.price ?? 0,
     }))
     .filter((partItem) => partItem.name);
@@ -113,10 +105,7 @@ export default async function BizPublicCaseDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const session = (await cookies()).get("b2b_session");
-  const isAuthenticated = session?.value === "authenticated";
-
-  if (!isAuthenticated) {
+  if (!await checkB2BSession()) {
     redirect("/cases/biz/login");
   }
 
@@ -180,6 +169,14 @@ export default async function BizPublicCaseDetailPage({
               </ul>
             </section>
 
+            {publicCase.partItems.some((item) => item.displayName && item.price === null) && (
+              <section className="space-y-2 border-t border-neutral-100 pt-6">
+                <h2 className="text-sm font-semibold text-neutral-500">交換部品</h2>
+                <ul>{publicCase.partItems.filter((item) => item.displayName && item.price === null)
+                  .map((item) => <li key={item.id}>{item.displayName}</li>)}</ul>
+              </section>
+            )}
+            {publicCase.summary && <p className="whitespace-pre-wrap border-t border-neutral-100 pt-6">{publicCase.summary}</p>}
             {laborItems.length > 0 || partItems.length > 0 ? (
               <section className="space-y-5 border-t border-neutral-100 pt-6">
                 {laborItems.length > 0 ? (
@@ -247,6 +244,11 @@ export default async function BizPublicCaseDetailPage({
           </div>
         </div>
       </article>
+      {publicCase.images.length > 1 && <div className="mt-6 grid grid-cols-2 gap-4 md:grid-cols-3">
+        {publicCase.images.slice(1).map((image, index) => (
+          <img key={image.id} src={image.url} alt={`修理事例の写真 ${index + 2}`} loading="lazy" className="w-full rounded object-contain" />
+        ))}
+      </div>}
     </div>
   );
 }

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import test from "node:test";
+import * as photoAccess from "./public-case-channels";
+import * as projection from "./public-case-projection";
 import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
 
 const protectedRoutes: Record<string, string[]> = {
@@ -58,6 +61,7 @@ const protectedRoutes: Record<string, string[]> = {
   "repairs/[id]/photos": ["GET", "POST", "PATCH", "DELETE"],
   "repairs/[id]/mobile-photo-token": ["POST"],
   "repairs/[id]/public-case": ["POST"],
+  "repairs/[id]/public-case/editor": ["GET", "PATCH"],
   "public-cases/[id]": ["PATCH"],
   "settings/procurement/feedback": ["GET"],
   "settings/procurement": ["GET"],
@@ -90,7 +94,11 @@ function load(sourcePath: string, modules: Record<string, unknown>): Record<stri
     compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 },
   }).outputText;
   const exports: Record<string, any> = {};
-  new Function("require", "exports", code)((name: string) => modules[name] ?? {}, exports);
+  new Function("require", "exports", code)((name: string) => {
+    if (name in modules) return modules[name];
+    if (name.startsWith(".") && name.endsWith("/route")) return load(resolve(dirname(sourcePath), `${name}.ts`), modules);
+    return {};
+  }, exports);
   return exports;
 }
 
@@ -131,6 +139,9 @@ test("admin API guard checks the current Admin record instead of trusting the JW
   };
   const guard = load("src/lib/admin-api-auth.ts", modules);
   modules["@/lib/admin-api-auth"] = guard;
+  modules["@/lib/public-case-admin"] = load("src/lib/public-case-admin.ts", modules);
+  modules["@/lib/public-case-channels"] = photoAccess;
+  modules["@/lib/repair-comments"] = load("src/lib/repair-comments.ts", modules);
 
   assert.equal((await guard.requireAdminApi()).status, 401);
   assert.equal(state.adminLookups.length, 0);
@@ -148,6 +159,7 @@ test("admin API guard checks the current Admin record instead of trusting the JW
   for (const [path, methods] of Object.entries(protectedRoutes)) {
     const route = load(`src/app/api/${path}/route.ts`, modules);
     for (const method of methods) {
+      assert.equal(typeof route[method], "function", `${path} ${method}: exported handler`);
       const context = { params: Promise.resolve({ id: "1" }) };
       const request = () => new Request(`http://localhost/api/${path}`, {
         method, body: method === "GET" ? undefined : "{invalid json",
@@ -165,7 +177,7 @@ test("admin API guard checks the current Admin record instead of trusting the JW
       assert.equal(state.adminLookups.length, before + 1, `${path} ${method}: Admin queried`);
       assert.equal(state.businessAccesses, 0, `${path} ${method}: no business query`);
 
-      state.admin = { id: 1 };
+      state.admin = { id: 1, role: "admin" };
       let activeResponse: { status: number } | undefined;
       const originalConsoleError = console.error;
       console.error = () => {};
@@ -206,48 +218,81 @@ test("token, webhook, internal and utility routes remain outside the Admin guard
   }
 });
 
-test("public case images stay public only when published and approved", async () => {
+test("public case image endpoint enforces legacy and business audience access", async () => {
   let session: unknown = null;
   let admin: unknown = null;
   let adminLookups = 0;
-  let image = {
+  let businessSession = false;
+  let signedReads = 0;
+  const image = {
+    audience: null as "B2B" | "B2C" | null,
     storagePath: "legacy",
     url: "https://example.test/image.jpg",
-    publicCase: { b2cPublishStatus: "PUBLISHED", reviewStatus: "APPROVED" },
+    publicCase: {
+      id: 12, sourceType: "WEB_APP", b2cPublishStatus: "PUBLISHED", b2bPublishStatus: "HIDDEN",
+      reviewStatus: "APPROVED", showPriceB2c: false,
+      b2cPublished: null as unknown, b2bPublished: null as unknown, repair: { photoPostingOptOut: false },
+    },
   };
   const prisma = {
     publicCaseImage: { findUnique: async () => image },
     admin: { findUnique: async () => { adminLookups++; return admin; } },
   };
-  const route = load("src/app/api/public-case-images/[imageId]/route.ts", {
+  const modules = {
     "next-auth": { getServerSession: async () => session },
-    "next/server": {
-      NextResponse: {
-        json: (body: unknown, options?: { status?: number }) => ({ body, status: options?.status ?? 200 }),
-        redirect: (url: string) => ({ status: 307, url }),
-      },
-    },
+    "next/server": { NextResponse: Object.assign(class extends Response {}, {
+      redirect: (url: URL, options: { headers: HeadersInit }) => new Response(null, { status: 307, headers: { ...options.headers, location: url.href } }),
+    }) },
+    "@/actions/auth-actions": { checkB2BSession: async () => businessSession },
     "@/lib/auth": { authOptions: {} },
     "@/lib/prisma": { prisma },
-    "@/lib/r2-repair-photos": { isR2PublicCasePhotoKey: () => false },
-    "@/lib/admin-api-auth": load("src/lib/admin-api-auth.ts", {
-      "next-auth": { getServerSession: async () => session },
-      "next/server": { NextResponse: { json: (body: unknown, options?: { status?: number }) => ({ body, status: options?.status ?? 200 }) } },
-      "@/lib/auth": { authOptions: {} },
-      "@/lib/prisma": { prisma },
-    }),
+    "@/lib/r2-repair-photos": {
+      isR2PublicCasePhotoKey: (path: string) => path.startsWith("public-cases/"),
+      getRepairPhotoSignedReadUrl: async () => { signedReads++; return "unexpected"; },
+    },
+    "@/lib/public-case-channels": photoAccess,
+    "@/lib/public-case-projection": projection,
+  };
+  const route = load("src/app/api/public-case-images/[imageId]/route.ts", {
+    ...modules,
+    "@/lib/public-case-admin": load("src/lib/public-case-admin.ts", modules),
   });
   const get = () => route.GET(new Request("http://localhost/api/public-case-images/1"), { params: Promise.resolve({ imageId: "1" }) });
-
   assert.equal((await get()).status, 307);
   assert.equal(adminLookups, 0);
-  image = { ...image, publicCase: { b2cPublishStatus: "DRAFT", reviewStatus: "APPROVED" } };
-  assert.equal((await get()).status, 401);
+  image.publicCase.b2cPublishStatus = "HIDDEN";
+  assert.equal((await get()).status, 404);
   assert.equal(adminLookups, 0);
   session = { user: { email: "former@example.test", role: "ADMIN" } };
-  assert.equal((await get()).status, 401);
+  assert.equal((await get()).status, 404);
   assert.equal(adminLookups, 1);
-  admin = { id: 1 };
+  admin = { id: 1, role: "admin" };
   assert.equal((await get()).status, 307);
   assert.equal(adminLookups, 2);
+
+  session = null;
+  image.audience = "B2B";
+  image.storagePath = "public-cases/12/ab-cd.webp";
+  image.publicCase.b2cPublishStatus = "PUBLISHED";
+  image.publicCase.b2bPublishStatus = "PUBLISHED";
+  const fields = Object.fromEntries(Object.keys(photoAccess.fieldLimits).map((field) => [field, ""]));
+  image.publicCase.b2bPublished = { fields, work: [], parts: [], imageIds: [1] };
+  assert.equal((await get()).status, 404);
+  assert.equal(signedReads, 0, "unauthenticated callers cannot access the object");
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(new Uint8Array([1, 2, 3]));
+    businessSession = true;
+    const response = await get();
+    assert.equal(response.status, 200);
+    assert.equal(signedReads, 1);
+    assert.equal(response.headers.get("content-type"), "image/webp");
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("location"), null);
+    image.publicCase.repair.photoPostingOptOut = true;
+    assert.equal((await get()).status, 404);
+    assert.equal(signedReads, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
