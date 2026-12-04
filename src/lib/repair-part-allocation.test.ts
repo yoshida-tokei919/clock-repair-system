@@ -54,8 +54,8 @@ test("preapproval save synchronizes only existing pending orders from persisted 
     const tx = {
         orderRequest: {
             findMany: async ({ where }: { where: { status: unknown } }) =>
-                where.status === "pending"
-                    ? [{ id: 10, partsMasterId: 1 }, { id: 11, partsMasterId: 2 }]
+                typeof where.status === "object"
+                    ? [{ id: 10, partsMasterId: 1, status: "pending" }, { id: 11, partsMasterId: 2, status: "pending" }]
                     : [{ partsMasterId: 1, quantity: 1, status: "ordered" }],
             update: async ({ where, data }: { where: { id: number }; data: { quantity?: number; status?: string } }) => {
                 updates.push({ id: where.id, data });
@@ -118,8 +118,8 @@ test("received stock and received order quantity are counted only once", async (
     const tx = {
         orderRequest: {
             findMany: async ({ where }: { where: { status: unknown } }) =>
-                where.status === "pending"
-                    ? [{ id: 10, partsMasterId: 1 }]
+                typeof where.status === "object"
+                    ? [{ id: 10, partsMasterId: 1, status: "pending" }]
                     : where.status === "ordered" ? [] : (() => { throw new Error("unexpected order status query"); })(),
             update: async ({ where, data }: { where: { id: number }; data: { quantity?: number; status?: string } }) => {
                 updates.push({ id: where.id, data });
@@ -142,10 +142,9 @@ test("preapproval reconciliation leaves allocation, stock and repair status unch
         },
         orderRequest: {
             findMany: async ({ where }: { where: { status: unknown } }) =>
-                where.status === "pending" ? [{ id: 10, partsMasterId: 1 }] :
-                    typeof where.status === "object" && where.status !== null &&
-                    "in" in where.status && (where.status as { in: string[] }).in.includes("pending")
-                        ? [{ status: "pending" }] : [],
+                typeof where.status === "object" && where.status !== null && "in" in where.status &&
+                    (where.status as { in: string[] }).in.includes("pending")
+                        ? [{ id: 10, partsMasterId: 1, status: "pending" }] : [],
             update: async () => undefined,
             create: () => { throw new Error("unexpected order creation"); },
         },

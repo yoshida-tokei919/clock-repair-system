@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { encodeReopenEvent, isRepairEstimateDocumentArchived } from "@/lib/repair-reopen-approval";
 import { assertYen, calculateTaxableAmounts } from "@/lib/pricing-tax";
 import { issuedRepairMatchesSnapshot, loadBoundReturnSnapshot } from "@/lib/repair-return-snapshot";
+import { ORDER_EXCLUSION_HISTORY } from "@/lib/order-exclusion";
 
 const RETURN_NAMES = new Set(["修理不可による返却", "キャンセルによる返却"]);
 
@@ -35,7 +36,7 @@ export async function reopenReturnedRepair(tx: Prisma.TransactionClient, repairI
   if (await tx.shipmentRepair.findFirst({ where: { repairId }, select: { shipmentId: true } })) throw new Error("発送グループの履歴があります。発送・現物の所在を確認してください。");
   if (await tx.payment.findFirst({ where: { repairId }, select: { id: true } })) throw new Error("前受金・返金の履歴があります。決済を照合してください。");
   if (await tx.invoiceRepairSnapshot.findFirst({ where: { repairId }, select: { id: true } })) throw new Error("請求時の案件スナップショットがあります。請求・入金を照合してください。");
-  if (await tx.orderRequest.findFirst({ where: { repairId, status: { not: "cancelled" } }, select: { id: true } })) throw new Error("発注依頼があります。発注・入荷状況を照合してください。");
+  if (await tx.orderRequest.findFirst({ where: { repairId, status: { notIn: ["cancelled", ...ORDER_EXCLUSION_HISTORY] } }, select: { id: true } })) throw new Error("発注依頼があります。発注・入荷状況を照合してください。");
   if (await tx.repairPartAllocation.findFirst({ where: { repairId, state: { not: "RELEASED" } }, select: { id: true } })) throw new Error("有効な部品割当があります。在庫を照合してください。");
   if (await tx.lineManagerSendOutbox.findFirst({ where: { sourceRepairId: repairId, status: { in: ["APPROVED", "CLAIMED", "PRE_SEND_FAILED", "POST_UNCONFIRMED"] } }, select: { id: true } })) throw new Error("未確定のLINE送信待ちがあります。送信状況を照合してください。");
   if (repair.estimateDocumentId && await tx.lineManagerSendOutbox.findFirst({ where: {
@@ -107,6 +108,9 @@ export async function reopenReturnedRepair(tx: Prisma.TransactionClient, repairI
     oldDocumentId: repair.estimateDocumentId, charge, shipping, tax: totals.taxAmount,
     total: totals.totalAmount, taxMode: mode, mode: input.mode, reason: input.reason,
     returnLogId: returnLog?.id }), changedBy: actorId } });
+  await tx.orderRequest.updateMany({
+    where: { repairId, status: "excluded" }, data: { status: "exclusion_resolved" },
+  });
   await tx.estimateItem.deleteMany({ where: { estimateId: repair.estimate.id } });
   await tx.repairLineItem.deleteMany({ where: { repairId } });
   const previous = snapshot?.estimate as Record<string, unknown> | undefined;

@@ -6,6 +6,12 @@ import {
     getRepairStatusFromActiveOrderStatuses,
 } from "./repair-parts-status";
 
+test("active order precedence ignores the waiver history status", () => {
+    assert.equal(getRepairStatusFromActiveOrderStatuses(["received", "excluded"]), "部品入荷済み");
+    assert.equal(getRepairStatusAfterOrderAssignment("部品入荷済み", ["assigned", "excluded"]), "作業待ち");
+    assert.equal(getRepairStatusAfterPartsFlowCompletion("部品待ち(未注文)", ["excluded"]), "作業待ち");
+});
+
 test("Case A: pending active order keeps repair parts waiting unordered", () => {
     assert.equal(getRepairStatusFromActiveOrderStatuses(["pending"]), "部品待ち(未注文)");
 });

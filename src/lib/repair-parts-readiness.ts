@@ -17,7 +17,13 @@ export type PartsReadiness = {
   shortagePartCount: number;
   requiredQuantity: number;
   allocatedQuantity: number;
+  waivedQuantity: number;
+  uncoveredQuantity: number;
 };
+
+export function isIncomingPartOrder(status: string) {
+  return status === "ordered" || status === "received";
+}
 
 function tokyoDate(value: Date | string | null): string | null {
   if (!value) return null;
@@ -40,7 +46,8 @@ export function resolveRepairPartsReadiness(input: {
   const required = new Map<number, number>();
   for (const item of input.estimateItems) {
     if (item.type !== "part" || item.partsMasterId === null) continue;
-    required.set(item.partsMasterId, (required.get(item.partsMasterId) ?? 0) + Math.max(0, item.quantity ?? 1));
+    const quantity = Math.max(0, item.quantity ?? 1);
+    required.set(item.partsMasterId, (required.get(item.partsMasterId) ?? 0) + quantity);
   }
   const base = {
     partsReadyDate: null,
@@ -48,8 +55,17 @@ export function resolveRepairPartsReadiness(input: {
     shortagePartCount: 0,
     requiredQuantity: Array.from(required.values()).reduce((sum, quantity) => sum + quantity, 0),
     allocatedQuantity: 0,
+    waivedQuantity: 0,
+    uncoveredQuantity: 0,
   };
-  if (input.partsAllocationLegacy) return { ...base, state: "LEGACY_UNKNOWN", isReady: null };
+  const orders = input.orders.filter(order => order.repairId === input.repairId);
+  const legacyUnknown = { ...base, state: "LEGACY_UNKNOWN", isReady: null } as const;
+  if (input.partsAllocationLegacy && (
+    !orders.some(order => order.status === "excluded" && order.partsMasterId !== null && (required.get(order.partsMasterId) ?? 0) > 0) ||
+    input.estimateItems.some(item => item.type === "part" && item.partsMasterId === null && (item.quantity ?? 1) > 0) ||
+    orders.some(order => (order.status === "pending" || isIncomingPartOrder(order.status) || order.status === "excluded") &&
+      (order.partsMasterId === null || (required.get(order.partsMasterId) ?? 0) === 0))
+  )) return legacyUnknown;
   if (base.requiredQuantity === 0) return { ...base, state: "NOT_REQUIRED", isReady: true };
 
   const allocated = new Map<number, number>();
@@ -61,15 +77,26 @@ export function resolveRepairPartsReadiness(input: {
   let shortagePartCount = 0;
   let forecastKnown = true;
   let allocatedQuantity = 0;
+  let waivedQuantity = 0;
+  let uncoveredQuantity = 0;
   for (const [partId, quantity] of Array.from(required.entries())) {
     const reserved = Math.min(quantity, allocated.get(partId) ?? 0);
     allocatedQuantity += reserved;
-    const shortage = quantity - reserved;
+    const partOrders = orders.filter(order => order.partsMasterId === partId);
+    const sumStatus = (status: string) => partOrders.reduce((sum, order) =>
+      sum + (order.status === status ? Math.max(0, order.quantity ?? 0) : 0), 0);
+    // Legacy assigned rows can cover demand, but carry no physical allocation.
+    const supplied = input.partsAllocationLegacy ? Math.max(reserved, sumStatus("assigned")) : reserved;
+    const incomingQuantity = sumStatus("ordered") + sumStatus("received");
+    const uncovered = Math.max(0, quantity - supplied - incomingQuantity);
+    const waived = Math.min(uncovered, sumStatus("excluded"));
+    waivedQuantity += waived;
+    uncoveredQuantity += uncovered - waived;
+    const shortage = Math.max(0, quantity - supplied - waived);
     if (shortage === 0) continue;
     shortagePartCount++;
-    const supplies = input.orders
-      .filter(order => order.repairId === input.repairId && order.partsMasterId === partId &&
-        (order.status === "ordered" || order.status === "received"))
+    const supplies = partOrders
+      .filter(order => isIncomingPartOrder(order.status))
       .map(order => ({
         quantity: Math.max(0, order.quantity ?? 0),
         date: order.status === "ordered" ? tokyoDate(order.expectedArrivalDate) : tokyoDate(order.receivedAt),
@@ -81,9 +108,11 @@ export function resolveRepairPartsReadiness(input: {
     if (coverage) shortageDates.push(coverage.date);
     else forecastKnown = false;
   }
-  if (shortagePartCount === 0) return { ...base, allocatedQuantity, state: "READY", isReady: true };
+  if (input.partsAllocationLegacy && waivedQuantity === 0) return legacyUnknown;
+  const coverage = { ...base, allocatedQuantity, waivedQuantity, uncoveredQuantity, shortagePartCount };
+  if (shortagePartCount === 0) return { ...coverage, state: "READY", isReady: true };
   return {
-    ...base, allocatedQuantity, shortagePartCount,
+    ...coverage,
     state: forecastKnown ? "WAITING" : "WAITING_UNKNOWN",
     isReady: false,
     partsReadyDate: forecastKnown ? shortageDates.sort().at(-1)! : null,

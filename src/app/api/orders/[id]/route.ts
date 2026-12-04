@@ -1,7 +1,8 @@
 import { requireAdminApi } from "@/lib/admin-api-auth";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { assertShippingMethodChangeAllowed, getOrderArrivalUpdate, OrderExpectedArrivalError, parseOrderUpdateInput, shouldRecalculateOrderArrival } from "@/lib/order-expected-arrival";
+import { lockOrderRepairs, lockOrderRows } from "@/lib/order-exclusion";
+import { assertOrderTransition, assertShippingMethodChangeAllowed, getOrderArrivalUpdate, OrderExpectedArrivalError, parseOrderUpdateInput, shouldRecalculateOrderArrival } from "@/lib/order-expected-arrival";
 import {
   addConfirmedRepairStatusLog,
   reconcileRepairPartAllocations,
@@ -15,27 +16,33 @@ import {
 import {
   canApplyPartsOrderStatus,
   getRepairStatusAfterOrderAssignment,
-  getRepairStatusFromOrderStatuses,
-  type RepairPartsOrderStatus,
+  getRepairStatusFromActiveOrderStatuses,
+  syncRepairStatusForOrderCoverage,
+  type OrderRequestStatus,
 } from "@/lib/repair-parts-status";
 
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const unauthorized = await requireAdminApi();
   if (unauthorized) return unauthorized;
   const orderId = Number((await params).id);
-  if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+  if (!Number.isSafeInteger(orderId) || orderId <= 0 || orderId > 2147483647) {
     return NextResponse.json({ error: "Invalid order" }, { status: 400 });
   }
 
   try {
     const input = parseOrderUpdateInput(await req.json());
     const order = await prisma.$transaction(async (tx) => {
+      const link = await tx.orderRequest.findUnique({ where: { id: orderId }, select: { repairId: true } });
+      if (link?.repairId != null) await lockOrderRepairs(tx, [link.repairId]);
+      await lockOrderRows(tx, [orderId]);
       const previous = await tx.orderRequest.findUnique({
         where: { id: orderId },
         select: { status: true, repairId: true, partsMasterId: true, quantity: true,
           supplierId: true, procurementShippingMethodId: true, orderedAt: true },
       });
-      if (!previous) throw new OrderExpectedArrivalError("発注が見つかりません。", 404);
+      if (!previous || !link) throw new OrderExpectedArrivalError("発注が見つかりません。", 404);
+      if (link.repairId !== previous.repairId) throw new OrderExpectedArrivalError("発注の案件が変わりました。", 409);
+      assertOrderTransition(previous.status, input.status);
       const status = input.status ?? previous.status;
       const methodProvided = Object.prototype.hasOwnProperty.call(input, "procurementShippingMethodId");
       const methodId = methodProvided ? input.procurementShippingMethodId ?? null : previous.procurementShippingMethodId;
@@ -90,7 +97,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       data: {
         status,
         ...arrivalUpdate,
-        receivedAt: status === "received" ? new Date() : undefined,
+        receivedAt: shouldReceiveOrderIntoStock(previous.status, status) ? new Date() : undefined,
       },
       include: { repair: { select: { id: true } } },
     });
@@ -107,20 +114,24 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       if (updated.repairId) {
       const repair = await tx.repair.findUniqueOrThrow({
         where: { id: updated.repairId },
-        select: { status: true, partsAllocationLegacy: true },
+        select: { status: true, approvalStatus: true, partsAllocationLegacy: true },
       });
 
       if (repair.partsAllocationLegacy) {
         // Preserve the pre-Task166F order-status flow without deriving any
         // allocation or pending order from legacy data.
         const activeOrders = await tx.orderRequest.findMany({
-          where: { repairId: updated.repairId, status: { in: ["pending", "ordered", "received"] } },
+          where: { repairId: updated.repairId, status: { in: ["pending", "ordered", "received", "excluded"] } },
           select: { status: true },
         });
-        const activeStatuses = activeOrders.map(order => order.status as RepairPartsOrderStatus);
+        const activeStatuses = activeOrders.map(order => order.status as OrderRequestStatus);
+        if (activeStatuses.includes("excluded")) {
+          await syncRepairStatusForOrderCoverage(tx, updated.repairId, repair);
+          return updated;
+        }
         const nextStatus = shouldAllocateForOrderStatus(status)
           ? getRepairStatusAfterOrderAssignment(repair.status, activeStatuses)
-          : getRepairStatusFromOrderStatuses(activeStatuses);
+          : getRepairStatusFromActiveOrderStatuses(activeStatuses);
 
         if (nextStatus && nextStatus !== repair.status && canApplyPartsOrderStatus(repair.status)) {
           await tx.repair.update({ where: { id: updated.repairId }, data: { status: nextStatus } });

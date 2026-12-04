@@ -62,7 +62,8 @@ function setup() {
     repairLineItem: { deleteMany: async () => { calls.push("delete-lines"); }, createMany: async () => { calls.push("create-lines"); } },
     estimateDocument: { findUnique: async () => document, findFirst: async () => ({ id: 3 }) },
     shipmentRepair: { findFirst: async () => null }, payment: { findFirst: async () => null },
-    invoiceRepairSnapshot: { findFirst: async () => null }, orderRequest: { findFirst: async () => null },
+    invoiceRepairSnapshot: { findFirst: async () => null },
+    orderRequest: { findFirst: async () => null, updateMany: async () => ({ count: 0 }) },
     repairPartAllocation: { findFirst: async () => null }, lineManagerSendOutbox: { findFirst: async () => null },
     estimateOptionApproval: { findUnique: async () => null }, estimateOptionSet: { findFirst: async () => null },
     repairStatusLog: { findFirst: async ({ where }: any) => {

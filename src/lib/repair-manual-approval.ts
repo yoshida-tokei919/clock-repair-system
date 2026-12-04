@@ -4,6 +4,7 @@ import { approvalAuditStatus, APPROVAL_EVENT_PREFIX } from "@/lib/repair-approva
 import { addConfirmedRepairStatusLog, reconcileRepairPartAllocations } from "@/lib/repair-part-allocation";
 import { assertNoUnansweredAlternatives } from "@/lib/estimate-options";
 import { assertFreshReopenEstimate } from "@/lib/repair-reopen-approval";
+import { lockOrderRepairs } from "@/lib/order-exclusion";
 
 export async function recordManualApproval(
   tx: Prisma.TransactionClient,
@@ -12,6 +13,7 @@ export async function recordManualApproval(
   actorId: number,
   reconcile: typeof reconcileRepairPartAllocations = reconcileRepairPartAllocations,
 ) {
+  await lockOrderRepairs(tx, [repairId]);
   const current = await tx.repair.findUnique({
     where: { id: repairId },
     include: { estimate: { include: { items: true } } },

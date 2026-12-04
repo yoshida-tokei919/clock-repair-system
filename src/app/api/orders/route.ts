@@ -1,11 +1,14 @@
 import { requireAdminApi } from "@/lib/admin-api-auth";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { loadOrderDemand, lockOrderRepairs, ORDER_EXCLUSION_HISTORY, sumOrderQuantities } from "@/lib/order-exclusion";
+import { orderListInclude, toOrderListItem } from "@/lib/order-list-context";
 import { canAllocateRepairParts, getPreapprovalPendingOrderTarget, reconcileRepairPartAllocations } from "@/lib/repair-part-allocation";
 import {
   canApplyPartsOrderStatus,
-  getRepairStatusFromOrderStatuses,
-  type RepairPartsOrderStatus,
+  getRepairStatusFromActiveOrderStatuses,
+  syncRepairStatusForOrderCoverage,
+  type OrderRequestStatus,
 } from "@/lib/repair-parts-status";
 
 export async function GET(req: Request) {
@@ -13,19 +16,15 @@ export async function GET(req: Request) {
   if (unauthorized) return unauthorized;
   const { searchParams } = new URL(req.url);
   const repairId = searchParams.get("repairId");
+  const history = searchParams.get("history") === "excluded";
   const orders = await prisma.orderRequest.findMany({
     where: repairId
       ? { repairId: Number(repairId) }
-      : { status: { in: ["pending", "ordered", "received"] } },
-    include: {
-      partsMaster: { select: { nameJp: true, nameEn: true, partRefs: true, cousinsNumber: true } },
-      supplier: { select: { name: true } },
-      procurementShippingMethod: { select: { id: true, name: true, carrierName: true, manualTransitLeadDays: true, isActive: true } },
-      repair: { select: { id: true, inquiryNumber: true, customer: { select: { name: true } } } },
-    },
-    orderBy: { createdAt: "asc" },
+      : { status: { in: history ? ORDER_EXCLUSION_HISTORY : ["pending", "ordered", "received"] } },
+    include: orderListInclude,
+    orderBy: history && !repairId ? { updatedAt: "desc" } : { createdAt: "asc" },
   });
-  return NextResponse.json(orders);
+  return NextResponse.json(orders.map(toOrderListItem));
 }
 
 export async function POST(req: Request) {
@@ -37,15 +36,13 @@ export async function POST(req: Request) {
   const requestedQuantity = quantity === undefined ? 1 : Number(quantity);
   const requiredQuantity = Number(totalRequiredQuantity);
 
-  if (!Number.isInteger(normalizedRepairId) || !Number.isInteger(normalizedPartsMasterId) ||
-      !Number.isInteger(requestedQuantity) || requestedQuantity <= 0) {
+  if (![normalizedRepairId, normalizedPartsMasterId, requestedQuantity].every(
+    value => Number.isInteger(value) && value > 0 && value <= 2147483647)) {
     return NextResponse.json({ error: "repairId and partsMasterId are required" }, { status: 400 });
   }
 
   const result = await prisma.$transaction(async (tx) => {
-    // Serialize requests for this repair/part before checking for a pending row.
-    // The lock is released with the transaction and needs no schema change.
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(${normalizedRepairId}::integer, ${normalizedPartsMasterId}::integer)::text AS locked`;
+    await lockOrderRepairs(tx, [normalizedRepairId]);
     const repair = await tx.repair.findUnique({
       where: { id: normalizedRepairId },
       select: { status: true, approvalStatus: true, partsAllocationLegacy: true, customer: { select: { type: true } } },
@@ -69,7 +66,23 @@ export async function POST(req: Request) {
     const previousPending = pending;
     let created = false;
     let pendingTarget = requestedQuantity;
-    if (!canAllocate) {
+    const exclusion = await tx.orderRequest.findFirst({
+      where: { repairId: normalizedRepairId, partsMasterId: normalizedPartsMasterId, status: { in: ORDER_EXCLUSION_HISTORY } },
+      select: { id: true },
+    });
+    if (exclusion) {
+      // A stale draft POST must never recreate an excluded or obsolete order.
+      // Saving new demand first allows the normal quantity reconciliation to run.
+      const demand = await loadOrderDemand(tx, normalizedRepairId, normalizedPartsMasterId);
+      if (Number.isInteger(requiredQuantity) && requiredQuantity > demand.requiredQuantity) {
+        return { error: "追加の部品数量を案件に保存してから発注状況を確認してください。" };
+      }
+      const shortage = canAllocate && !repair.partsAllocationLegacy ? demand.durableShortage : demand.shortageAfterStock;
+      pendingTarget = Math.max(0, shortage - sumOrderQuantities(demand.excluded));
+      if (!pending && pendingTarget === 0) {
+        return { order: null, created: false, updated: false, excluded: demand.excluded.length > 0 };
+      }
+    } else if (!canAllocate) {
       if (!pending && (!Number.isInteger(requiredQuantity) || requiredQuantity <= 0)) {
         return { error: "必要数量を指定してください。" };
       }
@@ -111,14 +124,17 @@ export async function POST(req: Request) {
       // This remains a user-created legacy order. Keep the pre-Task166F
       // parts-status synchronization, but never derive allocation work from it.
       const activeOrders = await tx.orderRequest.findMany({
-        where: { repairId: normalizedRepairId, status: { in: ["pending", "ordered", "received"] } },
+        where: { repairId: normalizedRepairId, status: { in: ["pending", "ordered", "received", "excluded"] } },
         select: { status: true },
       });
-      const nextStatus = getRepairStatusFromOrderStatuses(
-        activeOrders.map(order => order.status as RepairPartsOrderStatus),
-      );
-      if (nextStatus && nextStatus !== repair.status && canApplyPartsOrderStatus(repair.status)) {
-        await tx.repair.update({ where: { id: normalizedRepairId }, data: { status: nextStatus } });
+      const statuses = activeOrders.map(order => order.status as OrderRequestStatus);
+      if (statuses.includes("excluded")) {
+        await syncRepairStatusForOrderCoverage(tx, normalizedRepairId, repair);
+      } else {
+        const nextStatus = getRepairStatusFromActiveOrderStatuses(statuses);
+        if (nextStatus && nextStatus !== repair.status && canApplyPartsOrderStatus(repair.status)) {
+          await tx.repair.update({ where: { id: normalizedRepairId }, data: { status: nextStatus } });
+        }
       }
     } else if (canAllocate) {
       await reconcileRepairPartAllocations(tx, normalizedRepairId);

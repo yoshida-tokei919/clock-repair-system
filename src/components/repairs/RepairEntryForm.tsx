@@ -728,7 +728,7 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
         b2cDisplayNameSnapshot?: string | null;
         sourceAreaSnapshot?: string | null;
     }
-    type OrderListItem = { id?: number; partId: number; quantity: number; status: 'pending' | 'ordered' | 'received' | 'assigned' };
+    type OrderListItem = { id?: number; partId: number; quantity: number; status: 'pending' | 'ordered' | 'received' | 'assigned' | 'excluded' };
     const hydrateLineItems = (data: any): LineItem[] => {
         if (!data?.estimate?.items) return [];
         return data.estimate.items.map((i: any) => (
@@ -1068,15 +1068,16 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
     }, []);
 
     const getOrderQuantitiesForPart = useCallback((partId?: number | null) => {
-        if (!partId) return { pending: 0, ordered: 0, received: 0 };
+        if (!partId) return { pending: 0, ordered: 0, received: 0, excluded: 0 };
         return orderList.reduce((acc, order) => {
             if (order.partId !== partId) return acc;
             const qty = Number(order.quantity) || 1;
             if (order.status === 'pending') acc.pending += qty;
             else if (order.status === 'ordered') acc.ordered += qty;
             else if (order.status === 'received') acc.received += qty;
+            else if (order.status === 'excluded') acc.excluded += qty;
             return acc;
-        }, { pending: 0, ordered: 0, received: 0 });
+        }, { pending: 0, ordered: 0, received: 0, excluded: 0 });
     }, [orderList]);
 
     const getTotalRequiredQuantityForPart = useCallback((partId?: number | null, items: LineItem[] = lineItems) => {
@@ -1093,7 +1094,8 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
         const totalRequired = getTotalRequiredQuantityForPart(partId, items);
         const fallbackStock = items.find(item => item.partsMasterId === partId)?.stockQuantity ?? 0;
         const stock = Math.max(0, stockQuantity ?? fallbackStock ?? 0);
-        return Math.max(0, totalRequired - stock - getOrderQuantitiesForPart(partId).ordered);
+        const { ordered, excluded } = getOrderQuantitiesForPart(partId);
+        return Math.max(0, totalRequired - stock - ordered - excluded);
     }, [getOrderQuantitiesForPart, getTotalRequiredQuantityForPart, lineItems]);
 
     const getMissingOrderQuantityForPart = useCallback((partId?: number | null, items: LineItem[] = lineItems, stockQuantity?: number) => {
@@ -1112,25 +1114,29 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
             return sum + (Number(current.quantity) || 1);
         }, 0);
         const lineQty = Number(item.quantity) || 1;
-        const remainingStockBefore = Math.max(0, stock - consumedBefore);
-        const stockCovered = Math.min(remainingStockBefore, lineQty);
-        const shortage = lineQty - stockCovered;
+        const waivedForLine = Math.min(lineQty, Math.max(0, quantities.excluded - consumedBefore));
+        if (waivedForLine === lineQty) return '発注不要';
+        const withWaiver = (label: string) => waivedForLine > 0 ? `発注不要 ${waivedForLine}点 / ${label}` : label;
+        const physicalBefore = Math.max(0, consumedBefore - quantities.excluded);
+        const remainingStockBefore = Math.max(0, stock - physicalBefore);
+        const stockCovered = Math.min(remainingStockBefore, lineQty - waivedForLine);
+        const shortage = lineQty - waivedForLine - stockCovered;
 
-        if (shortage <= 0) return '在庫あり';
+        if (shortage <= 0) return withWaiver('在庫あり');
 
-        const shortageBefore = Math.max(0, consumedBefore - stock);
+        const shortageBefore = Math.max(0, physicalBefore - stock);
         const pendingCovered = Math.max(0, Math.min(quantities.pending - shortageBefore, shortage));
-        if (pendingCovered > 0) return '発注リスト追加済み';
+        if (pendingCovered > 0) return withWaiver('発注リスト追加済み');
 
         const orderedOffset = Math.max(0, shortageBefore - quantities.pending);
         const orderedCovered = Math.max(0, Math.min(quantities.ordered - orderedOffset, shortage));
-        if (orderedCovered > 0) return '注文済み';
+        if (orderedCovered > 0) return withWaiver('注文済み');
 
         const receivedOffset = Math.max(0, shortageBefore - quantities.pending - quantities.ordered);
         const receivedCovered = Math.max(0, Math.min(quantities.received - receivedOffset, shortage));
-        if (receivedCovered > 0) return '入荷済み';
+        if (receivedCovered > 0) return withWaiver('入荷済み');
 
-        return '発注リスト追加済み';
+        return withWaiver(quantities.excluded > 0 ? '未注文' : '発注リスト追加済み');
     }, [getOrderQuantitiesForPart, lineItems]);
 
     const getActiveOrderForPart = useCallback((partId?: number | null) => {
@@ -1204,6 +1210,9 @@ export function RepairEntryForm({ initialData, mode = 'create', initialTab = 'ma
             const json = await res.json();
             if (json.order) {
                 upsertOrderListEntry(json.order);
+            }
+            if (json.excluded && showToast) {
+                toast({ title: "発注不要です", description: "復元は発注管理の除外履歴から行えます。" });
             }
             if (json.created && showToast) {
                 toast({

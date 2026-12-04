@@ -20,6 +20,7 @@ function fixture(customerType: "business" | "individual" = "business") {
   };
   const logs = [{ id: 1, repairId: 8, status: "見積中", changedAt: new Date("2026-10-01T00:00:00Z"), changedBy: null as number | null }];
   const tx = {
+    $queryRaw: async () => [],
     estimateOptionSet: { findUnique: async () => null as null | { isActive: boolean; choices: { id: number }[] } },
     repair: {
       findUnique: async () => ({ ...repair }),

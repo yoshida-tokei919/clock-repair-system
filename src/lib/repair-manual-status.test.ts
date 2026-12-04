@@ -30,7 +30,7 @@ test("generic status changes cannot enter either return status, while stored ret
     assert.doesNotThrow(() => assertRepairStatus(status));
     assert.throws(() => assertManualRepairStatusTransition("作業中", status), /専用の返却処理/);
     assert.throws(() => assertManualRepairStatusTransition(status, status));
-    const tx = { repair: { findUniqueOrThrow: async () => ({ status: "作業中" }), update: async () => { throw new Error("unexpected write"); } } };
+    const tx = { $queryRaw: async () => [], repair: { findUniqueOrThrow: async () => ({ status: "作業中" }), update: async () => { throw new Error("unexpected write"); } } };
     await assert.rejects(persistManualRepairStatus(tx as never, 7, status, 42), /専用の返却処理/);
     await assert.rejects(correctManualStatusDate({} as never, 7, status, new Date(), 42, status), /通常のステータス編集から変更できません/);
   }
@@ -43,6 +43,8 @@ test("same-status reception correction keeps approval pending and older history 
     { id: 2, repairId: 7, status: "受付", changedAt: new Date("2026-10-02T00:00:00Z"), changedBy: null as number | null },
   ];
   const tx = {
+    $queryRaw: async () => [],
+    orderRequest: { findMany: async () => [] },
     repair: {
       findUniqueOrThrow: async () => ({ ...repair }),
       findUnique: async () => ({ ...repair }),
@@ -82,6 +84,7 @@ test("reentering approval wait applies the selected old date only to the new cyc
     { id: 2, status: "見積中", changedAt: parseManualDate("2026-12-02"), changedBy: null as number | null },
   ];
   const tx = {
+    $queryRaw: async () => [],
     repair: {
       findUniqueOrThrow: async () => ({ ...repair }),
       update: async ({ data }: { data: { status: string } }) => Object.assign(repair, data),
@@ -115,6 +118,7 @@ test("normalized parts status keeps its own date and audits reconciliation-creat
   const repair = { id: 9, status: "見積中", approvalStatus: "pending", partsAllocationLegacy: false, customer: { type: "business" } };
   const logs = [{ id: 1, repairId: 9, status: "見積中", changedAt: new Date("2026-10-01T00:00:00Z"), changedBy: null as number | null }];
   const tx = {
+    $queryRaw: async () => [],
     repair: {
       findUniqueOrThrow: async () => ({ ...repair }),
       update: async ({ data }: { data: Record<string, unknown> }) => Object.assign(repair, data),

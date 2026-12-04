@@ -20,7 +20,8 @@ function fixture(overrides: Record<string, unknown> = {}) {
     $queryRaw: async () => [{ id: 7 }],
     repair: { findUnique: async () => repair, update: async ({ data }: any) => { calls.push("repair"); Object.assign(repair, data); } },
     shipmentRepair: { findFirst: async () => null }, payment: { findFirst: async () => null },
-    invoiceRepairSnapshot: { findFirst: async () => null }, orderRequest: { findFirst: async () => null },
+    invoiceRepairSnapshot: { findFirst: async () => null },
+    orderRequest: { findFirst: async () => null, updateMany: async () => ({ count: 0 }) },
     repairPartAllocation: { findFirst: async () => null }, lineManagerSendOutbox: { findFirst: async () => null },
     estimateOptionApproval: { findUnique: async () => null }, estimateOptionSet: { findFirst: async () => null },
     estimateDocument: { findFirst: async () => ({ id: 3 }), findUnique: async () => ({ customerId: 4, repairs: [{ id: 7 }] }) },
@@ -41,6 +42,21 @@ test("reopen clears only the return draft, keeps the historical document link an
   assert.deepEqual(f.calls, [`${REOPEN_EVENT_PREFIX}v4:3:3:0:0:0:0:E:blank:20:${Buffer.from("再開").toString("base64url")}`, "estimate-items", "repair-lines", "estimate", "repair", "見積中"]);
   assert.deepEqual(parseReopenEvent(f.calls[0]), { boundary: 3, oldDocumentId: 3, charge: 0, shipping: 0,
     tax: 0, total: 0, taxMode: "EXCLUSIVE", mode: "blank", reason: "再開", returnLogId: 20 });
+});
+
+test("reopen retires exclusions for the returned repair without reviving them", async () => {
+  const f = fixture();
+  const orders = [{ repairId: 7, status: "excluded" }, { repairId: 8, status: "excluded" },
+    { repairId: 7, status: "cancelled" }, { repairId: 7, status: "exclusion_restored" }];
+  f.tx.orderRequest.findFirst = async ({ where }: any) => orders.find(row =>
+    row.repairId === where.repairId && !where.status.notIn.includes(row.status));
+  f.tx.orderRequest.updateMany = async ({ where, data }: any) => {
+    for (const row of orders.filter(row => row.repairId === where.repairId && row.status === where.status)) {
+      Object.assign(row, data);
+    }
+  };
+  await reopenReturnedRepair(f.tx, 7, 42);
+  assert.deepEqual(orders.map(row => row.status), ["exclusion_resolved", "excluded", "cancelled", "exclusion_restored"]);
 });
 
 test("J-004 alone reopens from five-member JE-001 without changing the other four", async () => {

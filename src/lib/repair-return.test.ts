@@ -82,6 +82,7 @@ test("return transition records actor and calls allocation reconciliation withou
   const logs: { id: number; status: string; changedBy: number | null }[] = [{ id: 1, status: "作業中", changedBy: null }];
   let requestedStatus = "";
   const tx: any = {
+    $queryRaw: async () => [],
     repair: {
       findUniqueOrThrow: async () => ({ ...repair }),
       update: async ({ data }: any) => Object.assign(repair, data),

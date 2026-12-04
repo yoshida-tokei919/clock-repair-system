@@ -20,6 +20,10 @@ test("repair adapter uses canonical readiness including allocation, not received
   assert.equal(recommendZoneForRepair(repair({
     partAllocations: [{ partsMasterId: 7, quantity: 2, state: "RESERVED" }],
   })).recommendedZone, "作業待ち");
+  const waiver = { repairId: 42, partsMasterId: 7, quantity: 2, status: "excluded", expectedArrivalDate: null, receivedAt: null };
+  assert.equal(recommendZoneForRepair(repair({ orderRequests: [waiver] })).recommendedZone, "作業待ち");
+  assert.equal(recommendZoneForRepair(repair({ orderRequests: [{ ...waiver, status: "exclusion_restored" }] }))
+    .recommendedZone, "部品待ち");
   const legacy = recommendZoneForRepair(repair({ partsAllocationLegacy: true }));
   assert.deepEqual(legacy.allowedZones, ["作業待ち", "要確認"]);
   assert.ok(legacy.attention.length > 0);

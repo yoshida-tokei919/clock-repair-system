@@ -84,3 +84,24 @@ test("extra pending and undated orders do not hide adequate dated supply", () =>
   assert.equal(result.state, "WAITING");
   assert.equal(result.partsReadyDate, "2026-10-02");
 });
+
+test("waivers count once against saved demand and stay separate from physical allocation and dated supply", () => {
+  const orders = [
+    order(1, "excluded", 8), order(1, "ordered", 2, "2026-10-05"),
+    order(2, "exclusion_restored", 3), order(2, "exclusion_resolved", 3),
+    { ...order(2, "excluded", 3), repairId: 99 },
+  ];
+  const mixed = input({
+    estimateItems: [part(1, 4)],
+    allocations: [{ partsMasterId: 1, quantity: 1, state: "CONSUMED" }],
+    orders,
+  });
+  const result = resolveRepairPartsReadiness(mixed);
+  assert.equal(result.waivedQuantity, 1);
+  assert.equal(result.allocatedQuantity, 1);
+  assert.equal(result.partsReadyDate, "2026-10-05");
+  const uncovered = resolveRepairPartsReadiness({ ...mixed, estimateItems: [...mixed.estimateItems, part(2, 1)] });
+  assert.equal(uncovered.state, "WAITING_UNKNOWN");
+  assert.equal(uncovered.uncoveredQuantity, 1);
+  assert.equal(uncovered.partsReadyDate, null);
+});

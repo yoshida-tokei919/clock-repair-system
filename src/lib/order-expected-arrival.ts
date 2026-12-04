@@ -2,6 +2,14 @@ export class OrderExpectedArrivalError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
 
+export function assertOrderTransition(previous: string, next?: string) {
+  const nextStatus = previous === "pending" ? "ordered"
+    : previous === "ordered" ? "received" : previous === "received" ? "assigned" : null;
+  if (!nextStatus || (next !== undefined && next !== previous && next !== nextStatus)) {
+    throw new OrderExpectedArrivalError("この発注の状態では変更できません。画面を更新してください。", 409);
+  }
+}
+
 export function tokyoCalendarDate(value: Date): Date {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit",

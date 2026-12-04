@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { addConfirmedRepairStatusLog, reconcileRepairPartAllocations } from "@/lib/repair-part-allocation";
 import { getRepairStatusTransition } from "@/lib/repair-status-transition";
 import { APPROVAL_EVENT_PREFIX } from "@/lib/repair-approval-audit";
+import { lockOrderRepairs } from "@/lib/order-exclusion";
 
 export const REPAIR_STATUSES = ["送付待ち", "受付", "見積中", "承認待ち", "部品待ち(未注文)", "部品待ち(注文済み)", "部品入荷済み", "作業待ち", "作業中", "作業完了", "納品済み", "修理不可返却", "キャンセル返却", "キャンセル", "保留"] as const;
 const RETURN_STATUSES = new Set(["修理不可返却", "キャンセル返却"]);
@@ -75,6 +76,7 @@ export async function persistManualRepairStatus(
   options: { allowReturnStatus?: boolean } = {},
 ) {
   assertRepairStatus(requestedStatus);
+  await lockOrderRepairs(tx, [repairId]);
   const current = await tx.repair.findUniqueOrThrow({ where: { id: repairId }, select: { status: true } });
   assertManualRepairStatusTransition(current.status, requestedStatus, options.allowReturnStatus);
   const priorLog = await tx.repairStatusLog.findFirst({ where: { repairId }, orderBy: { id: "desc" }, select: { id: true } });

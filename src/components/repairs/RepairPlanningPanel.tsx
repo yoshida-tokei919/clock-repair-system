@@ -121,7 +121,10 @@ export function RepairPlanningPanel({ repairId }: { repairId: number }) {
       <div className="mt-3 text-sm text-zinc-700">
         <p className="font-medium">{readinessLabel(data.partsReadiness)}</p>
         <p>必要部品 {data.partsReadiness.requiredPartCount} 種 / 不足 {data.partsReadiness.shortagePartCount} 種</p>
-        <p>必要数量 {data.partsReadiness.requiredQuantity} / 確保数量 {data.partsReadiness.allocatedQuantity}</p>
+        <p>
+          必要数量 {data.partsReadiness.requiredQuantity} / 確保数量 {data.partsReadiness.allocatedQuantity}
+          {data.partsReadiness.waivedQuantity > 0 && ` / 発注不要 ${data.partsReadiness.waivedQuantity}`}
+        </p>
         {data.partsReadiness.state === "LEGACY_UNKNOWN" && <p className="text-amber-700">引当台帳のない旧案件です。部品準備日は手動で確認してください。</p>}
       </div>
       <div className="mt-4 border-t border-zinc-200 pt-4 text-sm">
