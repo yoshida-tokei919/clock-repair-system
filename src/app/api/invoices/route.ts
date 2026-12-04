@@ -143,6 +143,7 @@ export async function POST(req: NextRequest) {
 
     // トランザクションで請求書作成・修理紐付け・SEQ更新
     try {
+    const repairSnapshots = buildInvoiceRepairSnapshotData(repairs, pricingTaxMode);
     const invoice = await prisma.$transaction(async (tx) => {
         const { source, billingCustomerId } = await resolveInvoiceRecipientForIssue(tx, customerId);
         if (source.type !== customer.type) throw new Error("請求元の顧客区分が変更されました。再読み込みしてください");
@@ -176,8 +177,10 @@ export async function POST(req: NextRequest) {
                 pricingTaxMode,
                 billingMonth: isB2C ? null : billingMonth,
                 paymentDueDate: isB2C ? getB2CPaymentDueDate() : b2bPaymentDueDate(billingMonth!),
-                repairSnapshots: { create: buildInvoiceRepairSnapshotData(repairs, pricingTaxMode) },
             },
+        });
+        await tx.invoiceRepairSnapshot.createMany({
+            data: repairSnapshots.map((row) => ({ ...row, invoiceId: created.id })),
         });
         const claimed = await tx.repair.updateMany({
             where: { id: { in: uniqueRepairIds }, customerId, invoiceId: null },
@@ -196,7 +199,7 @@ export async function POST(req: NextRequest) {
             data: { seqInvoice: newSeq },
         });
         return created;
-    });
+    }, { timeout: 20_000 }); // The default 5s can expire during multi-repair invoice writes.
 
     return NextResponse.json(invoice, { status: 201 });
     } catch (error) {
